@@ -10,18 +10,18 @@ import sys
 
 
 PACKAGES = ("concord", "viewstamped_replication", "ex_turso")
-VERIFIED_VERSION = "3.1.18"
+VERIFIED_VERSION = "3.2.0"
 # Hex inner/package checksums for the independently verified published cohort.
 VERIFIED_CHECKSUMS = {
     "concord": (
-        "bcc859f69f78c4cdeb2280abb967cc4a2a7731c814698f72ac91b240bba49fff",
-        "37864a9d51934def33130119e686b8a3cc8404f3c0e47d64be7ef500e7943a50"),
+        "d216f92c21f98b66aa51c7d3079885bd28e4f81f46aadf99a88207871dfa1e7b",
+        "743559ffe2aea5dd6f36a2f91fe03251a8490b22de9cbae0dda39e5436412df3"),
     "viewstamped_replication": (
-        "e84a6c4d5d17d31448c00761670589bde92fcf43b70205774d865461fcd5d3c7",
-        "a973e3c746c55b8b7fc95ad6348079a14ffd75e8659d9b29065486e494e0e48f"),
+        "e1b44fc44df2f54fb2ab5e66da9572b7d378ca5f1b9e19d23d85a05257983c41",
+        "e115a364d01d2d63463fde4591b5e7b6611c3e93fd89fead2b9b3db3ff9055f1"),
     "ex_turso": (
-        "ba6e1c83c1ccb06ee5d62b0f024e25f3a6b98e9d775eb32f0220b31db30bc67d",
-        "5947875dd099e8f6222966f77b84434ab75e270a12f5f8ae6d31f3d6ed72d035"),
+        "8d8e8fe5faa3f02d60a84051493672fdae1ace95fd48a774a4585708748bf3fc",
+        "829791934cbb2d71588239bde323b6f112a81db6908e8691f582f901a8e280f9"),
 }
 VERIFIED_SOURCES = {
     "viewstamped_replication/lib/viewstamped_replication/replica.ex":
@@ -39,7 +39,7 @@ VERIFIED_SOURCES = {
     "viewstamped_replication/lib/viewstamped_replication/storage/file.ex":
         "9a3c2a8bf45bd0220b930a4907f9e128cfc8e28b9dffd3bf04d3df5086aaae96",
     "concord/lib/concord/state_machine/core.ex":
-        "138104f39a38f0f9f5e5ab46c515dc124f7ab36a7775b60d479529fb0ac71f41",
+        "b2e2f3a1683185e3366aa4aa61eb784eb0011bcfe0b44c86e7ae1c5a5acd934c",
     "concord/lib/concord/engine/vsr/state_machine.ex":
         "6f83999ab0283639fd8f8265b0d89f67b8898d9678e17d9af650674a2c823f78",
     "concord/lib/concord/state_machine.ex":
@@ -47,7 +47,7 @@ VERIFIED_SOURCES = {
     "concord/lib/concord/state_machine/observer.ex":
         "f23fac22c4b17a4a8e66e60ad86da759455e671f93b396084c71026c965da668",
     "concord/lib/concord/engine/turso.ex":
-        "bc0c01eeb190c21d10fa2329f685f06df8d6ec453fa1a3dc4dac75ae01fb667f",
+        "4504408f58f34f54f246e0a6a73e0e6b4cbc4f4256501612688b3b40829f889e",
     "concord/lib/concord/turso/migrations.ex":
         "a21d0fd21a8eb10ba144494b435b4982a54cfaa840732efac60dd66e2ab4e7de",
     "concord/lib/concord/turso/codec.ex":

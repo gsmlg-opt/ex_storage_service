@@ -8,7 +8,7 @@ defmodule ExStorageService.Cluster.NodeRegistrar do
 
   use GenServer
 
-  alias ExStorageService.Cluster.Membership
+  alias ExStorageService.Cluster.{Membership, MirrorMaintenance}
 
   @default_retry_interval 1_000
 
@@ -55,7 +55,12 @@ defmodule ExStorageService.Cluster.NodeRegistrar do
   def handle_call(:registered?, _from, state), do: {:reply, state.registered?, state}
 
   defp register(state) do
-    case state.membership.register(state.config, state.membership_opts) do
+    result =
+      MirrorMaintenance.paired(state.config, fn ->
+        state.membership.register(state.config, state.membership_opts)
+      end)
+
+    case result do
       :ok ->
         {:noreply, %{state | registered?: true}}
 

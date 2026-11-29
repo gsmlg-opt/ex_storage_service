@@ -3,7 +3,7 @@ defmodule ExStorageService.Cluster.Outbox.DispatcherMetricsTest do
   alias ExStorageService.Cluster.Outbox.Dispatcher
   alias ExStorageService.Metadata.{JobStore, Keys}
   alias ExStorageService.Metadata.Models.Job
-  alias ExStorageService.Metrics
+  alias ExStorageService.{Context, Metrics}
 
   setup do
     :ok = Metrics.setup()
@@ -15,6 +15,7 @@ defmodule ExStorageService.Cluster.Outbox.DispatcherMetricsTest do
     # dispatchers. The dispatcher completion callback uses the real JobStore
     # and Concord transactions; only the clock and task-result delivery are controlled.
     now = System.system_time(:millisecond) + 86_400_000
+    {:ok, context} = Context.default()
 
     for outcome <- [:ok, :error, :stale] do
       id = "metrics-#{outcome}-#{System.unique_integer([:positive])}"
@@ -36,6 +37,7 @@ defmodule ExStorageService.Cluster.Outbox.DispatcherMetricsTest do
       ref = Process.monitor(self())
 
       state = %{
+        context: context,
         running: %{ref => %{job: claimed}},
         job_store: JobStore,
         owner_node: "metrics-owner",

@@ -12,7 +12,8 @@ defmodule ExStorageService.Operations.Cluster do
   @spec bootstrap(Context.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def bootstrap(context, opts \\ [])
 
-  def bootstrap(%Context{config: %{mode: :cluster}} = context, opts) do
+  def bootstrap(%Context{config: %{mode: mode}} = context, opts)
+      when mode in [:cluster, :mirror] do
     with {:ok, metadata} <- readiness(opts).await(readiness_opts(opts)),
          :ok <- membership(opts).register(context.config, metadata_opts(opts)),
          {:ok, snapshot} <- status(context, opts) do
@@ -28,7 +29,7 @@ defmodule ExStorageService.Operations.Cluster do
   @spec status(Context.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def status(context, opts \\ [])
 
-  def status(%Context{config: %{mode: :cluster}} = context, opts) do
+  def status(%Context{config: %{mode: mode}} = context, opts) when mode in [:cluster, :mirror] do
     snapshot = %{
       metadata: metadata_status(opts),
       cluster: status_provider(opts).snapshot(status_opts(context, opts))
@@ -44,6 +45,10 @@ defmodule ExStorageService.Operations.Cluster do
       {:ok, value} -> normalize_readiness(value)
       {:error, reason} -> %{status: :unavailable, reason: reason}
     end
+  end
+
+  defp normalize_readiness(%{state: state, leader: leader}) do
+    %{status: state, primary_id: leader}
   end
 
   defp normalize_readiness(%{cluster: cluster}) when is_map(cluster) do

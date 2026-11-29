@@ -59,7 +59,42 @@ defmodule ExStorageService.RuntimeConfigTest do
     end
   end
 
-  defp read_runtime(mode, version) do
+  test "mirror config selects the local peer, synchronous replication and hosted data plane" do
+    assert {:ok, config} =
+             read_runtime("mirror", nil, %{
+               "ESS_CLUSTER_MEMBERS" => "node-a=LOCAL_NODE,node-b=peer@127.0.0.1",
+               "ESS_PUBLIC_S3_ENABLED" => "true"
+             })
+
+    mirror = config[:concord][:mirror]
+    assert mirror[:peer] == :"peer@127.0.0.1"
+    assert Atom.to_string(mirror[:primary]) =~ "ess_runtime_"
+    assert mirror[:command_version] == 1
+    assert mirror[:assume_single_writer]
+    assert mirror[:replication_hook] == ExStorageService.Cluster.MirrorBlobs
+    assert config[:ex_storage_service_s3][:enabled]
+    assert config[:ex_storage_service_cluster][:enabled]
+    assert config[:ex_storage_service_cluster][:repair_corrupt_blob]
+    assert config[:ex_storage_service_cluster][:max_blob_size] == 5 * 1024 * 1024 * 1024 * 1024
+
+    assert {:error, message} = read_runtime("mirror", nil)
+    assert message =~ "two distinct ordered"
+  end
+
+  @tag :tmp_dir
+  test "a metadata directory cannot silently switch between mirror and VSR", %{tmp_dir: root} do
+    env = %{"ESS_METADATA_ROOT" => root}
+
+    File.mkdir!(Path.join(root, "mirror"))
+    assert {:error, message} = read_runtime("standalone", nil, env)
+    assert message =~ "existing mirror metadata"
+
+    File.mkdir!(Path.join(root, "vsr"))
+    assert {:error, message} = read_runtime("mirror", nil, env)
+    assert message =~ "existing VSR store"
+  end
+
+  defp read_runtime(mode, version, overrides \\ %{}) do
     env = %{
       "ESS_MODE" => mode,
       "ESS_AUTO_START" => "false",
@@ -72,6 +107,16 @@ defmodule ExStorageService.RuntimeConfigTest do
         "node-a=ess-a@127.0.0.1,node-b=ess-b@127.0.0.1,node-c=ess-c@127.0.0.1"
     }
 
+    local = "ess_runtime_#{System.pid()}_#{System.unique_integer([:positive])}@127.0.0.1"
+
+    node_args =
+      if mode == "mirror", do: ["--name", local, "--cookie", "ess_runtime_test"], else: []
+
+    env =
+      env
+      |> Map.merge(overrides)
+      |> Map.update!("ESS_CLUSTER_MEMBERS", &String.replace(&1, "LOCAL_NODE", local))
+
     env = if is_nil(version), do: env, else: Map.put(env, "ESS_CONCORD_COMMAND_VERSION", version)
     executable = System.find_executable("elixir")
     assert is_binary(executable)
@@ -79,15 +124,16 @@ defmodule ExStorageService.RuntimeConfigTest do
     {output, status} =
       System.cmd(
         executable,
-        [
-          "--erl",
-          "+S 2:2 +SDcpu 1 +SDio 1",
-          "-e",
-          @reader,
-          "--",
-          @runtime,
-          Base.encode64(:erlang.term_to_binary(env))
-        ],
+        node_args ++
+          [
+            "--erl",
+            "+S 2:2 +SDcpu 1 +SDio 1",
+            "-e",
+            @reader,
+            "--",
+            @runtime,
+            Base.encode64(:erlang.term_to_binary(env))
+          ],
         stderr_to_stdout: true
       )
 

@@ -44,7 +44,7 @@ defmodule ExStorageService.Cluster.Outbox.Supervisor do
   end
 
   defp planner_children(context) do
-    if context.config.mode == :cluster and
+    if context.config.mode in [:cluster, :mirror] and
          (InstanceConfig.worker_enabled?(context.config, :repair) or
             InstanceConfig.worker_enabled?(context.config, :scrub)) do
       [

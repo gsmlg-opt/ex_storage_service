@@ -14,6 +14,32 @@ defmodule ExStorageService.Cluster.DataReadinessTest do
     end
   end
 
+  defmodule SurvivorBackend do
+    def status(_opts), do: {:ok, %{state: :degraded, leader: node(), armed: true}}
+  end
+
+  test "only the eligible local disk counts on a surviving mirror node" do
+    ctx = context()
+    mirror = %{ctx | config: %{ctx.config | mode: :mirror}}
+
+    opts = [
+      backend: SurvivorBackend,
+      membership: MembershipStub,
+      transport: TransportStub,
+      local_storage_checker: fn _ -> :ok end,
+      transport_opts: [healthy_nodes: ["node-b"]],
+      membership_opts: [members: [member("node-a"), member("node-b")]]
+    ]
+
+    assert {:ok, %{healthy_nodes: 1, required_write_quorum: 1}} =
+             DataReadiness.check(mirror, opts)
+
+    members = [member("node-a", draining: true), member("node-b")]
+
+    assert {:error, {:insufficient_healthy_nodes, %{healthy: 0, required: 1}}} =
+             DataReadiness.check(mirror, put_in(opts, [:membership_opts, :members], members))
+  end
+
   defmodule BlockingTransportStub do
     def health(_context, node, opts) do
       send(Keyword.fetch!(opts, :owner), {:health_probe_started, node.node_id, self()})

@@ -61,7 +61,7 @@ class IndexDependencyPreflightTest(unittest.TestCase):
 
     def test_unknown_and_uncoordinated_releases_require_validation(self):
         for version in ("3.1.6", "3.1.7", "3.1.8", "3.1.9", "3.1.10",
-                        "3.1.12", "3.1.13", "3.1.14", "3.1.16", "3.1.19", "3.2.0", "4.0.0"):
+                        "3.1.12", "3.1.13", "3.1.14", "3.1.16", "3.1.18", "3.1.19", "3.2.1", "4.0.0"):
             with self.subTest(version=version):
                 self.assertIn("Unvalidated", self.blocker(lock(version)))
         self.assertIn("Unvalidated", self.blocker(lock().replace(

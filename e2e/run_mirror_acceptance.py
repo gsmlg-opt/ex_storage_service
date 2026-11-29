@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""Exercise authenticated S3 through two independent loopback mirror nodes."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import ClientError
+
+from hardening_ports import free_port
+
+
+NODE_IDS = ("a", "b")
+CONTROL = Path(__file__).resolve().parent / "scripts" / "mirror_e2e_control.exs"
+HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+class MirrorPair:
+    def __init__(self, root, timeout, release_bin=None):
+        self.root = root
+        self.timeout = timeout
+        self.release_bin = release_bin
+        self.run_id = secrets.token_hex(6)
+        self.names = {node: f"ess_mirror_{self.run_id}_{node}@127.0.0.1" for node in NODE_IDS}
+        self.ports = {node: {"s3": free_port(), "internal": free_port()} for node in NODE_IDS}
+        self.processes = {}
+        self.release_tmp_dirs = []
+        self.cookie = secrets.token_hex(24)
+        self.master_key = secrets.token_hex(32)
+        self.internal_secret = secrets.token_hex(32)
+        self.access_key = f"AKIA{secrets.token_hex(8).upper()}"
+        self.secret_key = secrets.token_hex(20)
+        self.env = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith(("ESS_", "CONCORD_", "E2E_", "RELEASE_"))
+        }
+        self.env.update(MIX_ENV="prod", PAGER="cat")
+        self.env.setdefault("ERL_FLAGS", "+S 4:4 +SDcpu 2 +SDio 2")
+
+    def endpoint(self, node):
+        return f"http://127.0.0.1:{self.ports[node]['s3']}"
+
+    def internal_endpoint(self, node):
+        return f"http://127.0.0.1:{self.ports[node]['internal']}"
+
+    def client(self, node):
+        return boto3.client(
+            "s3", endpoint_url=self.endpoint(node), region_name="us-east-1",
+            aws_access_key_id=self.access_key, aws_secret_access_key=self.secret_key,
+            config=Config(
+                signature_version="s3v4", s3={"addressing_style": "path"},
+                retries={"total_max_attempts": 1}, connect_timeout=2, read_timeout=30,
+                proxies={},
+            ),
+        )
+
+    def start(self, node, bootstrap=False):
+        require(node not in self.processes, f"{node} is already running")
+        root = self.root / node
+        root.mkdir(exist_ok=True)
+        members = ",".join(f"{member}={self.names[member]}" for member in NODE_IDS)
+        internal_port = self.ports[node]["internal"]
+        env = dict(
+            self.env,
+            ESS_MODE="mirror", ESS_INSTANCE=node, ESS_DATA_ROOT=str(root),
+            ESS_METADATA_ROOT=str(root / "metadata"), ESS_BLOB_ROOT=str(root / "blob"),
+            ESS_TMP_ROOT=str(root / "tmp"), ESS_NODE_ID=node, ESS_NODE_ROLE="data",
+            ESS_CLUSTER_NAME=f"ess-mirror-{self.run_id}", ESS_CLUSTER_TOPOLOGY="static",
+            ESS_CLUSTER_MEMBERS=members, ESS_CLUSTER_BOOTSTRAP=str(bootstrap).lower(),
+            ESS_CONCORD_COMMAND_VERSION="1",
+            ESS_PUBLIC_S3_ENABLED="true", ESS_CLUSTER_DATA_PLANE_ENABLED="true",
+            ESS_WEB_ENABLED="false", ESS_S3_AUTH_ENABLED="true",
+            ESS_INTERNAL_PORT=str(internal_port), ESS_S3_PORT=str(self.ports[node]["s3"]),
+            ESS_INTERNAL_BIND="127.0.0.1",
+            ESS_INTERNAL_ADVERTISED_URL=self.internal_endpoint(node),
+            ESS_INTERNAL_SECRET=self.internal_secret, ESS_MASTER_KEY=self.master_key,
+            ESS_REPLICATION_FACTOR="2", ESS_WRITE_QUORUM="2",
+            ESS_ALLOW_DEGRADED_WRITES="true", ESS_REPAIR_ENABLED="true", ESS_SCRUB_ENABLED="false",
+        )
+        if self.release_bin:
+            release_tmp = tempfile.mkdtemp(prefix="release-tmp-", dir=root)
+            self.release_tmp_dirs.append(release_tmp)
+            env.update(
+                RELEASE_DISTRIBUTION="name", RELEASE_NODE=self.names[node], RELEASE_COOKIE=self.cookie,
+                RELEASE_TMP=release_tmp,
+            )
+            command = [str(self.release_bin), "start"]
+        else:
+            command = ["elixir", "--name", self.names[node], "--cookie", self.cookie,
+                       "-S", "mix", "phx.server", "--no-compile"]
+
+        with (self.root / f"{node}.log").open("a", encoding="utf-8") as log:
+            print(f"Starting {node}, bootstrap={bootstrap}", file=log, flush=True)
+            process = subprocess.Popen(
+                command,
+                env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        self.processes[node] = process
+        self.event("start", node=node, pid=process.pid, bootstrap=bootstrap)
+
+    def stop(self, node, crash=False):
+        process = self.processes[node]
+        alive = process.poll() is None
+        if alive:
+            try:
+                os.killpg(process.pid, signal.SIGKILL if crash else signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        try:
+            code = process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            code = process.wait(timeout=10)
+        del self.processes[node]
+        self.event("stopped", node=node, pid=process.pid, returncode=code)
+        if crash:
+            require(alive and code == -signal.SIGKILL, f"failed to crash the live {node} BEAM")
+
+    def close(self):
+        for node in reversed(tuple(self.processes)):
+            self.stop(node)
+        # Config provider output may contain generated credentials.
+        for path in self.release_tmp_dirs:
+            shutil.rmtree(path)
+
+    def control(self, target, *args, timeout=40, **options):
+        env = dict(self.env, ESS_MIRROR_E2E_TARGET=self.names[target], **options)
+        return subprocess.run(
+            ["elixir", "--hidden", "--name", f"ess_mirror_ctl_{self.run_id}@127.0.0.1",
+             "--cookie", self.cookie, str(CONTROL), *args],
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+        )
+
+    def control_ok(self, target, *args, **options):
+        return self.control(target, *args, **options).returncode == 0
+
+    def seed(self, target):
+        require(self.control_ok(target, "seed", ESS_MIRROR_E2E_ACCESS_KEY=self.access_key,
+                                ESS_MIRROR_E2E_SECRET_KEY=self.secret_key),
+                "could not seed authenticated S3 access")
+
+    def journal_index(self, node):
+        result = self.control(node, "index", timeout=8)
+        require(result.returncode == 0, f"could not get {node} metadata WAL index")
+        return int(result.stdout.strip())
+
+    @staticmethod
+    def event(stage, **details):
+        print(json.dumps(dict(stage=stage, **details), sort_keys=True), flush=True)
+
+    def wait(self, description, check):
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline:
+            for node, process in self.processes.items():
+                require(process.poll() is None, f"{node} exited: inspect {self.root / (node + '.log')}")
+            if check():
+                return
+            time.sleep(0.25)
+        raise AssertionError(f"timed out waiting for {description}")
+
+    def wait_ready(self, *nodes):
+        self.wait(f"{', '.join(nodes)} S3 readiness",
+                  lambda: all(self.http_status(node, "/health/ready") == 200 for node in nodes))
+
+    def http_status(self, node, path):
+        return self.request_status(self.endpoint(node) + path)
+
+    @staticmethod
+    def request_status(url, method="GET"):
+        try:
+            with HTTP.open(urllib.request.Request(url, method=method), timeout=3) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            return None
+
+    def wait_state(self, state, leader=None):
+        expected_leader = self.names[leader] if leader else ""
+        self.wait(f"both metadata replicas to report {state}",
+                  lambda: all(self.control_ok(local, "status", state, self.names[peer],
+                                              expected_leader, timeout=8)
+                              for local, peer in [("a", "b"), ("b", "a")]))
+
+    def wait_mirrored(self, leader=None):
+        self.wait_state("mirrored", leader)
+
+    def cas_path(self, node, payload):
+        expected = hashlib.sha256(payload).hexdigest()
+        return self.root / node / "blob" / "objects" / "sha256" / expected[:2] / expected[2:]
+
+    def has_copy(self, node, payload):
+        path = self.cas_path(node, payload)
+        try:
+            with path.open("rb") as handle:
+                return hashlib.file_digest(handle, "sha256").hexdigest() == path.parent.name + path.name
+        except FileNotFoundError:
+            return False
+
+    def assert_mirrored(self, payload):
+        for node in NODE_IDS:
+            require(self.has_copy(node, payload), f"acknowledged body absent from {node}'s CAS")
+
+    def wait_repair(self, node, *payloads):
+        hashes = [hashlib.sha256(payload).hexdigest() for payload in payloads]
+
+        def repaired():
+            return (all(self.has_copy(node, payload) for payload in payloads)
+                    and self.control_ok(node, "copies", *hashes, timeout=25))
+
+        self.wait(f"{node} to restore all expected blobs and location records", repaired)
+
+
+def get(client, bucket, key, **options):
+    body = client.get_object(Bucket=bucket, Key=key, **options)["Body"]
+    try:
+        return body.read()
+    finally:
+        body.close()
+
+
+def assert_missing(client, bucket, key, **options):
+    try:
+        get(client, bucket, key, **options)
+    except ClientError as error:
+        status = error.response["ResponseMetadata"]["HTTPStatusCode"]
+        require(status == 404, f"{bucket}/{key} returned {status} instead of 404")
+    else:
+        raise AssertionError(f"{bucket}/{key} should be absent")
+
+
+def put(client, bucket, key, payload):
+    response = client.put_object(Bucket=bucket, Key=key, Body=payload)
+    return response.get("VersionId")
+
+
+def check_healthy_write_failure(pair, a, b, bucket):
+    payload = b"copy blocked on an otherwise healthy peer"
+    destination = pair.cas_path("b", payload)
+    destination.mkdir(parents=True)
+    try:
+        try:
+            put(a, bucket, "retry-copy", payload)
+        except ClientError as error:
+            status = error.response["ResponseMetadata"]["HTTPStatusCode"]
+            require(status == 503, f"failed replica write returned {status} instead of 503")
+        else:
+            raise AssertionError("healthy mirror acknowledged a write with one copy")
+    finally:
+        destination.rmdir()
+
+    pair.wait_mirrored()
+    assert_missing(a, bucket, "retry-copy")
+    assert_missing(b, bucket, "retry-copy")
+    put(a, bucket, "retry-copy", payload)
+    pair.assert_mirrored(payload)
+
+
+def check_distribution_split(pair, a, b, bucket):
+    key = "split-gc-fixture"
+    upload = b.create_multipart_upload(Bucket=bucket, Key=key)["UploadId"]
+    replicated_part = b"an incomplete upload must survive the passive node's GC"
+    etag = a.upload_part(Bucket=bucket, Key=key, UploadId=upload, PartNumber=1,
+                         Body=replicated_part)["ETag"]
+    pair.assert_mirrored(replicated_part)
+    endpoints = [("a", "b"), ("b", "a")]
+    try:
+        for local, peer in endpoints:
+            require(pair.control_ok(local, "peer_cookie", pair.names[peer], "cut", timeout=8),
+                    f"could not prevent {local} from reconnecting during the distribution cut")
+        require(pair.control_ok("a", "disconnect", pair.names["b"], timeout=8),
+                "could not disconnect the metadata replicas")
+        pair.wait_state("degraded")
+        for node in NODE_IDS:
+            require(pair.http_status(node, "/health") == 200, f"{node} public HTTP was interrupted")
+            require(pair.request_status(pair.internal_endpoint(node) + "/internal/v1/health", "HEAD") == 401,
+                    f"{node} private HTTP was interrupted")
+
+        writer_head = pair.journal_index("a")
+        passive_head = pair.journal_index("b")
+        isolated_write = b"single-writer data admitted during the distribution cut"
+        put(a, bucket, "split-write", isolated_write)
+        writer_after = pair.journal_index("a")
+        require(writer_after > writer_head, "active metadata WAL did not advance")
+
+        time.sleep(1.05)  # Move the fixture beyond the GC callback's age threshold.
+        require(pair.control_ok("b", "sweep", timeout=15), "passive MPU GC callback failed")
+        require(pair.journal_index("b") == passive_head, "passive MPU GC forked the metadata WAL")
+    finally:
+        for local, peer in endpoints:
+            require(pair.control_ok(local, "peer_cookie", pair.names[peer], "restore", timeout=8),
+                    f"could not restore {local}'s distribution cookie")
+
+    pair.wait_ready(*NODE_IDS)
+    pair.wait_mirrored(leader="a")
+    pair.wait_repair("b", isolated_write)
+    require(get(b, bucket, "split-write") == isolated_write, "passive endpoint did not catch up")
+    b.complete_multipart_upload(Bucket=bucket, Key=key, UploadId=upload,
+                                MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": etag}]})
+    require(get(a, bucket, key) == replicated_part, "passive GC aborted the paired upload")
+    pair.event("distribution_cut_recovered", passive_wal_index=passive_head, writer="a",
+               writer_wal_before=writer_head, writer_wal_after=writer_after)
+
+
+def check_stale_start(pair, stale_client, bucket):
+    pair.wait("stale a listener", lambda: pair.http_status("a", "/health") == 200)
+    require(pair.http_status("a", "/health/ready") == 503, "stale a entered readiness on its own")
+    operations = [
+        lambda: get(stale_client, bucket, "replace"),
+        lambda: put(stale_client, bucket, "stale-write", b"stale write must stay uncommitted"),
+    ]
+    for operation in operations:
+        try:
+            operation()
+        except ClientError as error:
+            status = error.response["ResponseMetadata"]["HTTPStatusCode"]
+            require(status == 503, f"stale node returned {status} instead of 503")
+        else:
+            raise AssertionError("stale node served an object request before rejoin")
+    pair.event("stale_start_gated", node="a")
+
+
+def exercise(pair):
+    pair.start("a", bootstrap=True)
+    pair.start("b", bootstrap=True)
+    pair.wait_ready(*NODE_IDS)
+    pair.wait_mirrored(leader="a")
+    pair.seed("a")
+    a, b = (pair.client(node) for node in NODE_IDS)
+    plain = f"mirror-plain-{pair.run_id}"
+    history = f"mirror-history-{pair.run_id}"
+    a.create_bucket(Bucket=plain)
+    b.create_bucket(Bucket=history)
+    a.put_bucket_versioning(Bucket=history, VersioningConfiguration={"Status": "Enabled"})
+    check_healthy_write_failure(pair, a, b, plain)
+    check_distribution_split(pair, a, b, plain)
+
+    initial = b"initial plain object via a"
+    original = b"original version from b"
+    parts = [b"m" * (5 * 1024 * 1024), b"multipart final part"]
+    put(a, plain, "replace", initial)
+    pair.assert_mirrored(initial)
+    put(a, plain, "remove", b"ordinary deletion target")
+    first = put(b, history, "revision", original)
+    removed = put(a, history, "purge", b"delete one specific version")
+    require(first and removed, "versioned writes must return version IDs")
+
+    # Both ingress requests target the same versioned key and have one shared head.
+    contenders = [b"race from a", b"race from b"]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        writes = [executor.submit(put, client, history, "race", payload)
+                  for client, payload in zip((a, b), contenders)]
+        ids = [write.result() for write in writes]
+    require(len(set(ids)) == 2 and all(ids), "concurrent puts lost a version")
+    for version, payload in zip(ids, contenders):
+        pair.assert_mirrored(payload)
+        require(get(a, history, "race", VersionId=version) == payload, "missing contested version")
+    head = get(a, history, "race")
+    require(head in contenders and get(b, history, "race") == head, "ingress heads disagree")
+
+    upload = a.create_multipart_upload(Bucket=plain, Key="multipart")["UploadId"]
+    completed_parts = []
+    for number, (client, payload) in enumerate(zip((a, b), parts), start=1):
+        etag = client.upload_part(Bucket=plain, Key="multipart", UploadId=upload,
+                                  PartNumber=number, Body=payload)["ETag"]
+        completed_parts.append({"PartNumber": number, "ETag": etag})
+        pair.assert_mirrored(payload)
+    require(pair.control_ok("a", "prepare", plain, upload, *(part["ETag"] for part in completed_parts)),
+            "could not prepare the multipart completion before the crash")
+    composed = b"".join(parts)
+    require(get(b, plain, "replace") == initial, "b could not read a's acknowledged write")
+    require(get(a, history, "revision", VersionId=first) == original,
+            "a could not read b's acknowledged write")
+
+    # Crash immediately after acknowledging a write and checking both physical copies.
+    last = b"acknowledged moments before primary loss"
+    put(a, plain, "last", last)
+    pair.assert_mirrored(last)
+    pair.stop("a", crash=True)
+    pair.wait_ready("b")
+    require(get(b, plain, "last") == last, "b lost the acknowledged write from a")
+
+    changed = b"plain overwrite during the first outage"
+    offline = b"new object while only b survived"
+    next_version = b"second version while only b survived"
+    put(b, plain, "replace", changed)
+    put(b, plain, "offline-b", offline)
+    b.delete_object(Bucket=plain, Key="remove")
+    second = put(b, history, "revision", next_version)
+    b.delete_object(Bucket=history, Key="purge", VersionId=removed)
+    marker = b.delete_object(Bucket=history, Key="revision")
+    require(second and second != first and marker.get("DeleteMarker") and marker.get("VersionId"),
+            "degraded writes did not retain version and marker identities")
+    b.complete_multipart_upload(
+        Bucket=plain, Key="multipart", UploadId=upload,
+        MultipartUpload={"Parts": completed_parts},
+    )
+    require(get(b, plain, "multipart") == composed, "b could not finish multipart after loss of a")
+    pair.event("degraded_writes", survivor="b")
+
+    # An older disk can restart while the only up-to-date disk is still offline.
+    pair.stop("b", crash=True)
+    pair.start("a")
+    check_stale_start(pair, a, plain)
+    pair.start("b")
+    pair.wait_ready(*NODE_IDS)
+    pair.wait_mirrored(leader="b")
+    pair.wait_repair("a", changed, offline, next_version, composed)
+    pair.event("repaired", node="a")
+    pair.stop("b", crash=True)
+    pair.wait_ready("a")
+    for key, payload in [("replace", changed), ("offline-b", offline), ("multipart", composed), ("last", last)]:
+        require(get(a, plain, key) == payload, f"a did not recover {key}")
+    assert_missing(a, plain, "remove")
+    assert_missing(a, plain, "stale-write")
+    assert_missing(a, history, "purge", VersionId=removed)
+    assert_missing(a, history, "revision")
+    require(get(a, history, "revision", VersionId=first) == original, "original version did not survive")
+    require(get(a, history, "revision", VersionId=second) == next_version, "new version did not recover")
+    markers = a.list_object_versions(Bucket=history, Prefix="revision")["DeleteMarkers"]
+    require(any(entry["VersionId"] == marker["VersionId"] and entry["IsLatest"] for entry in markers),
+            "degraded delete marker was not recovered as the current version")
+
+    offline_a = b"new object while only a survived"
+    put(a, plain, "offline-a", offline_a)
+    a.delete_object(Bucket=plain, Key="offline-b")
+    pair.event("degraded_writes", survivor="a")
+    pair.start("b")
+    pair.wait_ready(*NODE_IDS)
+    pair.wait_mirrored(leader="a")
+    pair.wait_repair("b", offline_a)
+    pair.event("repaired", node="b")
+    resumed = b"new synchronous write after full repair"
+    put(b, plain, "resumed", resumed)
+    pair.assert_mirrored(resumed)
+    pair.stop("a", crash=True)
+    pair.wait_ready("b")
+    require(get(b, plain, "offline-a") == offline_a, "b did not recover the second outage write")
+    require(get(b, plain, "resumed") == resumed, "b lost the write after the second recovery")
+    assert_missing(b, plain, "offline-b")
+
+    # Stop both rejoined nodes and recover solely from their existing stores.
+    pair.start("a")
+    pair.wait_ready(*NODE_IDS)
+    pair.wait_mirrored()
+    pair.stop("a", crash=True)
+    pair.stop("b", crash=True)
+    pair.start("a")
+    pair.start("b")
+    pair.wait_ready(*NODE_IDS)
+    pair.wait_mirrored()
+    require(get(a, plain, "resumed") == resumed, "a lost an acknowledged PUT on cold restart")
+    require(get(b, plain, "multipart") == composed, "b lost the completed multipart object on cold restart")
+    require(get(a, history, "revision", VersionId=second) == next_version,
+            "a lost version history on cold restart")
+    assert_missing(b, history, "revision")
+    pair.event("cold_restart", nodes=NODE_IDS)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--timeout", type=int, default=90, help="seconds per startup/repair check")
+    parser.add_argument("--release-bin", type=Path, help="use this packaged bin/ess executable")
+    args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    release_bin = args.release_bin.absolute() if args.release_bin else None
+    if release_bin and not (release_bin.is_file() and os.access(release_bin, os.X_OK)):
+        parser.error("--release-bin must refer to an executable bin/ess")
+    root = Path(tempfile.mkdtemp(prefix="ess-mirror-e2e-"))
+    pair = MirrorPair(root, args.timeout, release_bin)
+    pair.event("disposable_roots", path=str(root),
+               startup="release" if release_bin else "mix")
+
+    def stop(_signal, _frame):
+        raise SystemExit(128 + signal.SIGTERM)
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        exercise(pair)
+    finally:
+        pair.close()
+    pair.event("passed", profile="native-two-node-mirror")
+
+
+if __name__ == "__main__":
+    main()

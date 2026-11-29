@@ -9,7 +9,7 @@ defmodule ExStorageService.Cluster.ReadCoordinator do
   """
 
   alias ExStorageService.BlobStore.{LocalCAS, ReadRepair, Source}
-  alias ExStorageService.Cluster.{Membership, Node, Placement, RequestId}
+  alias ExStorageService.Cluster.{Membership, MirrorMaintenance, Node, Placement, RequestId}
   alias ExStorageService.Context
   alias ExStorageService.Metadata.BlobLocations
 
@@ -25,6 +25,12 @@ defmodule ExStorageService.Cluster.ReadCoordinator do
 
   def open(%Context{} = context, hash, size, range, opts)
       when is_binary(hash) and is_integer(size) and size >= 0 do
+    MirrorMaintenance.paired(context.config, fn ->
+      open_replicated(context, hash, size, range, opts)
+    end)
+  end
+
+  defp open_replicated(context, hash, size, range, opts) do
     with {:ok, locations} <- locations(opts).list(hash, metadata_opts(opts)) do
       local_location = find_location(locations, context.config.node_id)
 
@@ -448,13 +454,15 @@ defmodule ExStorageService.Cluster.ReadCoordinator do
           Keyword.get(opts, :repair_task_supervisor, context.replica_task_supervisor),
         finalizer: Keyword.get(opts, :repair_finalizer, :async),
         on_ready: fn _ready ->
-          locations(opts).mark_ready(
-            hash,
-            context.config.node_id,
-            context.config.node_generation,
-            size,
-            mark_opts(opts, local_member, context.config.node_generation)
-          )
+          MirrorMaintenance.paired(context.config, fn ->
+            locations(opts).mark_ready(
+              hash,
+              context.config.node_id,
+              context.config.node_generation,
+              size,
+              mark_opts(opts, local_member, context.config.node_generation)
+            )
+          end)
         end
       ]
 

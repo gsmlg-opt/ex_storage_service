@@ -117,10 +117,13 @@ defmodule ExStorageService.Storage.Packer do
   defp cluster_mode?(opts) do
     case Keyword.fetch(opts, :mode) do
       {:ok, mode} ->
-        mode == :cluster
+        mode in [:cluster, :mirror]
 
       :error ->
-        match?({:ok, %{config: %{mode: :cluster}}}, Context.default())
+        match?(
+          {:ok, %{config: %{mode: mode}}} when mode in [:cluster, :mirror],
+          Context.default()
+        )
     end
   end
 

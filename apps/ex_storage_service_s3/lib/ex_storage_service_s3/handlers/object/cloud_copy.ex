@@ -293,8 +293,11 @@ defmodule ExStorageServiceS3.Handlers.Object.CloudCopy do
 
   defp allowed_destination({:ok, _config}) do
     case ExStorageService.Context.default() do
-      {:ok, %{config: %{mode: :cluster}}} -> {:error, :cluster_data_plane_disabled}
-      _ -> :ok
+      {:ok, %{config: %{mode: mode}}} when mode in [:cluster, :mirror] ->
+        {:error, :cluster_data_plane_disabled}
+
+      _ ->
+        :ok
     end
   end
 

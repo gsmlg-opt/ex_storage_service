@@ -131,6 +131,15 @@ jobs:
             --profile '${{ matrix.profile }}' --python "$RUNNER_TEMP/hardening-venv/bin/python" \
             --mc "$RUNNER_TEMP/mc" --label 'ci-${{ github.run_id }}-${{ github.run_attempt }}' \
             --output 'docs/reports/s3-hardening/ci-${{ github.run_id }}-${{ github.run_attempt }}'
+      - name: Verify synchronous mirror failover and rejoin
+        if: matrix.profile == 'cluster'
+        env:
+          MIX_ENV: prod
+        run: |
+          mix compile --warnings-as-errors
+          "$RUNNER_TEMP/hardening-venv/bin/python" e2e/run_mirror_acceptance.py \
+            | tee "docs/reports/s3-hardening/ci-${{ github.run_id }}-${{ github.run_attempt }}/mirror.jsonl"
+        shell: bash
       - name: Retain lane evidence on success or failure
         if: always()
         uses: actions/upload-artifact@v7

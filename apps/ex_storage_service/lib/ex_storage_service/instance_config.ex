@@ -64,7 +64,7 @@ defmodule ExStorageService.InstanceConfig do
     scrub: false
   }
 
-  @type mode :: :standalone | :cluster
+  @type mode :: :standalone | :cluster | :mirror
   @type node_role :: :data | :metadata
   @type cluster_topology :: :none | :static | :dns
   @type cluster_member :: %{required(:id) => String.t(), required(:endpoint) => node()}
@@ -166,7 +166,7 @@ defmodule ExStorageService.InstanceConfig do
           {_mode, :metadata} ->
             Map.new(@worker_defaults, fn {worker, _enabled} -> {worker, false} end)
 
-          {:cluster, :data} ->
+          {mode, :data} when mode in [:cluster, :mirror] ->
             Map.merge(@worker_defaults, %{
               repair: true,
               scrub: true,
@@ -180,6 +180,11 @@ defmodule ExStorageService.InstanceConfig do
           {_mode, _node_role} ->
             @worker_defaults
         end
+
+      worker_defaults =
+        if mode == :mirror,
+          do: Map.merge(worker_defaults, %{cas_gc: false, content_gc: false}),
+          else: worker_defaults
 
       workers = Map.merge(worker_defaults, worker_overrides)
 
@@ -210,7 +215,7 @@ defmodule ExStorageService.InstanceConfig do
               use_application_roots?
             )
           ),
-        web_enabled: Keyword.get(opts, :web_enabled, true),
+        web_enabled: Keyword.get(opts, :web_enabled, mode != :mirror),
         workers: workers,
         mode: mode,
         node_role: node_role,
@@ -227,7 +232,7 @@ defmodule ExStorageService.InstanceConfig do
         cluster_bootstrap: Keyword.get(opts, :cluster_bootstrap, false),
         erlang_node: Keyword.get(opts, :erlang_node, node()),
         erlang_cookie: Keyword.get(opts, :erlang_cookie, Node.get_cookie()),
-        internal_transport_enabled: mode == :cluster and node_role == :data,
+        internal_transport_enabled: mode in [:cluster, :mirror] and node_role == :data,
         internal_bind: Keyword.get(opts, :internal_bind, {127, 0, 0, 1}),
         internal_port: Keyword.get(opts, :internal_port, 9100),
         internal_advertised_url: Keyword.get(opts, :internal_advertised_url),
@@ -237,11 +242,12 @@ defmodule ExStorageService.InstanceConfig do
         internal_auth_skew_seconds: Keyword.get(opts, :internal_auth_skew_seconds, 300),
         replication_factor: Keyword.get(opts, :replication_factor, cluster_default(mode, 2, 1)),
         write_quorum: Keyword.get(opts, :write_quorum, cluster_default(mode, 2, 1)),
-        allow_degraded_writes: Keyword.get(opts, :allow_degraded_writes, false),
+        allow_degraded_writes: Keyword.get(opts, :allow_degraded_writes, mode == :mirror),
         replica_concurrency: Keyword.get(opts, :replica_concurrency, 4),
         repair_concurrency: Keyword.get(opts, :repair_concurrency, 2),
         orphan_grace_seconds: Keyword.get(opts, :orphan_grace_seconds, 86_400),
-        cluster_data_plane_enabled: Keyword.get(opts, :cluster_data_plane_enabled, false),
+        cluster_data_plane_enabled:
+          Keyword.get(opts, :cluster_data_plane_enabled, mode == :mirror),
         public_s3_enabled: Keyword.get(opts, :public_s3_enabled, true),
         metadata_schema: Keyword.get(opts, :metadata_schema, :v2)
       }
@@ -321,11 +327,12 @@ defmodule ExStorageService.InstanceConfig do
 
   defp application_root(_key, fallback, false), do: fallback
 
-  defp cluster_default(:cluster, cluster_value, _standalone_value), do: cluster_value
+  defp cluster_default(mode, cluster_value, _) when mode in [:cluster, :mirror], do: cluster_value
   defp cluster_default(_mode, _cluster_value, standalone_value), do: standalone_value
 
-  defp validate_storage(%__MODULE__{mode: mode}) when mode not in [:standalone, :cluster],
-    do: {:error, "mode must be :standalone or :cluster, got: #{inspect(mode)}"}
+  defp validate_storage(%__MODULE__{mode: mode})
+       when mode not in [:standalone, :cluster, :mirror],
+       do: {:error, "mode must be :standalone, :cluster, or :mirror, got: #{inspect(mode)}"}
 
   defp validate_storage(%__MODULE__{node_role: role}) when role not in [:data, :metadata],
     do: {:error, "node role must be :data or :metadata, got: #{inspect(role)}"}
@@ -418,6 +425,23 @@ defmodule ExStorageService.InstanceConfig do
   defp validate_storage_mode(%__MODULE__{mode: :standalone, node_role: :metadata}),
     do: {:error, "metadata role requires cluster mode"}
 
+  defp validate_storage_mode(%__MODULE__{mode: :mirror} = config) do
+    cond do
+      config.node_role != :data or config.metadata_schema != :v2 ->
+        {:error, "mirror mode requires data nodes and metadata schema v2"}
+
+      config.replication_factor != 2 or config.write_quorum != 2 or
+          not config.allow_degraded_writes ->
+        {:error, "mirror mode requires RF=2, W=2, and automatic degraded writes"}
+
+      not config.workers.repair or config.workers.cas_gc or config.workers.content_gc ->
+        {:error, "mirror mode requires repair and disables legacy garbage collectors"}
+
+      true ->
+        validate_cluster(config)
+    end
+  end
+
   defp validate_storage_mode(%__MODULE__{mode: :cluster} = config), do: validate_cluster(config)
 
   defp validate_storage_mode(config) do
@@ -486,7 +510,10 @@ defmodule ExStorageService.InstanceConfig do
       Enum.map(members, fn member -> if is_map(member), do: Map.get(member, :endpoint) end)
 
     cond do
-      length(members) != 3 ->
+      config.mode == :mirror and length(members) != 2 ->
+        {:error, "mirror mode requires exactly two ordered data nodes"}
+
+      config.mode == :cluster and length(members) != 3 ->
         {:error, "cluster mode requires exactly three ordered metadata voters"}
 
       not Enum.all?(members, &valid_cluster_member?/1) ->
@@ -576,7 +603,7 @@ defmodule ExStorageService.InstanceConfig do
   end
 
   defp validate_internal_transport_derivation(%__MODULE__{} = config) do
-    expected = config.mode == :cluster and config.node_role == :data
+    expected = config.mode in [:cluster, :mirror] and config.node_role == :data
 
     if config.internal_transport_enabled == expected,
       do: :ok,

@@ -463,9 +463,14 @@ defmodule ExStorageServiceS3.Handlers.Object.CloudBackend do
 
   defp cluster_mode? do
     case Application.get_env(:ex_storage_service, :instance_config, []) do
-      %{mode: :cluster} -> true
-      config when is_list(config) -> Keyword.get(config, :mode, :standalone) == :cluster
-      _other -> false
+      %{mode: mode} when mode in [:cluster, :mirror] ->
+        true
+
+      config when is_list(config) ->
+        Keyword.get(config, :mode, :standalone) in [:cluster, :mirror]
+
+      _other ->
+        false
     end
   end
 

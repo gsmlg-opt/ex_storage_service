@@ -45,12 +45,7 @@ defmodule ExStorageService.Cluster.WriteCoordinator do
   defp do_ensure_blob(context, source, opts) do
     with {:ok, descriptor} <- descriptor(source, context, opts),
          {:ok, records} <- member_records(context, opts),
-         {:ok, selected_nodes} <-
-           placement(opts).select(
-             descriptor.hash,
-             Enum.map(records, & &1.node),
-             descriptor.desired_replication_factor
-           ),
+         {:ok, selected_nodes} <- select_nodes(context, descriptor, records, opts),
          selected_records <- select_records(records, selected_nodes),
          {:ok, remote_ack_pairs} <-
            transfer_remote(context, source, descriptor, selected_records, opts),
@@ -92,7 +87,7 @@ defmodule ExStorageService.Cluster.WriteCoordinator do
     Telemetry.quorum_stop(
       System.monotonic_time() - started_at,
       %{
-        configured_write_quorum: Keyword.get(opts, :write_quorum, context.config.write_quorum),
+        configured_write_quorum: write_quorum(context, opts),
         achieved_replica_count: achieved
       },
       %{result: result_name}
@@ -130,8 +125,7 @@ defmodule ExStorageService.Cluster.WriteCoordinator do
          hash: hash,
          algorithm: :sha256,
          size: size,
-         desired_replication_factor:
-           Keyword.get(opts, :replication_factor, context.config.replication_factor),
+         desired_replication_factor: replication_factor(context, opts),
          created_at:
            Keyword.get_lazy(opts, :timestamp, fn ->
              DateTime.utc_now() |> DateTime.to_iso8601()
@@ -171,8 +165,31 @@ defmodule ExStorageService.Cluster.WriteCoordinator do
     Enum.map(nodes, &Map.fetch!(revisions, &1.node_id))
   end
 
+  defp select_nodes(context, descriptor, records, opts) do
+    nodes = Enum.map(records, & &1.node)
+
+    case placement(opts).select(descriptor.hash, nodes, descriptor.desired_replication_factor) do
+      {:error, :insufficient_eligible_nodes} = error ->
+        if mirror_state(context, opts) in [:degraded, :recovering] do
+          placement(opts).select(
+            descriptor.hash,
+            Enum.filter(nodes, &local_node?(&1, context)),
+            1
+          )
+        else
+          error
+        end
+
+      result ->
+        result
+    end
+  end
+
   defp transfer_remote(context, source, descriptor, records, opts) do
-    remote = Enum.reject(records, &local_node?(&1.node, context))
+    remote =
+      if mirror_state(context, opts) == :degraded,
+        do: [],
+        else: Enum.reject(records, &local_node?(&1.node, context))
 
     results =
       run_bounded(
@@ -315,10 +332,7 @@ defmodule ExStorageService.Cluster.WriteCoordinator do
     do: Map.get(request_ids, ack.node_id) == ack.fencing_or_request_id
 
   defp quorum_policy(acks, records, context, opts) do
-    configured = Keyword.get(opts, :write_quorum, context.config.write_quorum)
-
-    allow_degraded =
-      Keyword.get(opts, :allow_degraded_writes, context.config.allow_degraded_writes)
+    configured = write_quorum(context, opts)
 
     acknowledged_ids = MapSet.new(acks, & &1.node_id)
 
@@ -341,7 +355,7 @@ defmodule ExStorageService.Cluster.WriteCoordinator do
            durability: :strict
          }}
 
-      allow_degraded and count >= 1 ->
+      count >= 1 and degraded_allowed?(context, acks, opts) ->
         {:ok,
          %{
            missing_node_ids: missing_ids,
@@ -356,6 +370,45 @@ defmodule ExStorageService.Cluster.WriteCoordinator do
     end
   end
 
+  # The metadata owner is the only node allowed to publish a single copy.
+  # Concord rechecks the CAS on the committing nodes before changing metadata.
+  defp degraded_allowed?(%{config: %{mode: :mirror, node_id: local_id}} = context, acks, opts) do
+    match?([%ReplicaAck{node_id: ^local_id}], acks) and
+      mirror_state(context, opts) in [:degraded, :recovering]
+  end
+
+  defp degraded_allowed?(context, _acks, opts),
+    do: Keyword.get(opts, :allow_degraded_writes, context.config.allow_degraded_writes)
+
+  defp write_quorum(%{config: %{mode: :mirror, write_quorum: quorum}}, _opts), do: quorum
+
+  defp write_quorum(context, opts),
+    do: Keyword.get(opts, :write_quorum, context.config.write_quorum)
+
+  defp replication_factor(%{config: %{mode: :mirror, replication_factor: factor}}, _opts),
+    do: factor
+
+  defp replication_factor(context, opts),
+    do: Keyword.get(opts, :replication_factor, context.config.replication_factor)
+
+  defp mirror_state(%{config: %{mode: :mirror}}, opts) do
+    local = node()
+    status = Keyword.get(opts, :mirror_status, &concord_mirror_status/0)
+
+    case status.() do
+      {:ok, %{leader: ^local, armed: true, peer_armed: false, state: state}}
+      when state in [:degraded, :recovering] ->
+        state
+
+      _other ->
+        :paired
+    end
+  end
+
+  defp mirror_state(_context, _opts), do: :paired
+
+  defp concord_mirror_status, do: Concord.Engine.Mirror.routing_status()
+
   defp run_bounded(_context, [], _fun, _opts), do: []
 
   defp run_bounded(context, records, fun, opts) do
@@ -368,7 +421,7 @@ defmodule ExStorageService.Cluster.WriteCoordinator do
     stream_opts = [
       ordered: false,
       max_concurrency: concurrency,
-      timeout: Keyword.get(opts, :transfer_timeout, @default_timeout),
+      timeout: Keyword.get(opts, :transfer_timeout, default_transfer_timeout(context)),
       on_timeout: :kill_task
     ]
 
@@ -386,6 +439,9 @@ defmodule ExStorageService.Cluster.WriteCoordinator do
       |> Enum.to_list()
     end
   end
+
+  defp default_transfer_timeout(%{config: %{mode: :mirror}}), do: :infinity
+  defp default_transfer_timeout(_context), do: @default_timeout
 
   defp run_admitted(supervisor, fun, record) do
     owner = self()

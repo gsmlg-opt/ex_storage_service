@@ -21,6 +21,7 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
   @impl true
   def put_blob(context, node, source, %BlobDescriptor{} = descriptor, opts \\ []) do
     started_at = System.monotonic_time()
+    opts = upload_options(context, opts)
     path = blob_path(descriptor.hash)
     request_id = Keyword.get_lazy(opts, :request_id, &request_id/0)
 
@@ -364,8 +365,24 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
       http_version: :http1,
       redirect: :manual,
       timeout: Keyword.get(opts, :timeout, 60_000)
-    ]
+    ] ++ Keyword.take(opts, [:connect_timeout, :read_idle_timeout, :write_idle_timeout])
   end
+
+  defp upload_options(%{config: %{mode: :mirror}}, opts) do
+    # Mirrored multipart objects can be much larger than an individual part.
+    # Keep socket inactivity limits independent of the transfer's total time.
+    Keyword.merge(
+      [
+        timeout: :infinity,
+        connect_timeout: 30_000,
+        read_idle_timeout: 60_000,
+        write_idle_timeout: 60_000
+      ],
+      opts
+    )
+  end
+
+  defp upload_options(_context, opts), do: opts
 
   defp decode_ack(%Response{status: 200} = response, descriptor, request_id) do
     with {:ok, node_id} <- header(response, "x-ess-node-id"),

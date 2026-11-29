@@ -42,7 +42,7 @@ defmodule ExStorageService.MixProject do
 
   defp deps do
     [
-      {:concord, "~> 3.1.17"},
+      {:concord, "~> 3.2.0"},
       {:http_fetch, "~> 1.0.0-rc.18"},
       {:telemetry_metrics, "~> 1.2"},
       {:telemetry_poller, "~> 1.1"},

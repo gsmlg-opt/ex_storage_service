@@ -9,6 +9,7 @@ defmodule ExStorageService.Cluster.Outbox.Dispatcher do
   use GenServer
   require Logger
 
+  alias ExStorageService.Cluster.MirrorMaintenance
   alias ExStorageService.Cluster.Repair.Handler, as: RepairHandler
   alias ExStorageService.CrossClusterReplication.Handler, as: CrossClusterHandler
   alias ExStorageService.Metadata.{JobStore, Outbox}
@@ -85,23 +86,33 @@ defmodule ExStorageService.Cluster.Outbox.Dispatcher do
   def handle_info({ref, result}, %{running: running} = state) when is_map_key(running, ref) do
     Process.demonitor(ref, [:flush])
     %{job: job} = Map.fetch!(running, ref)
-    finish_job(state, job, result)
+    MirrorMaintenance.paired(state.context.config, fn -> finish_job(state, job, result) end)
     {:noreply, %{state | running: Map.delete(running, ref)}}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{running: running} = state)
       when is_map_key(running, ref) do
     %{job: job} = Map.fetch!(running, ref)
-    finish_job(state, job, {:error, {:task_down, reason}})
+
+    MirrorMaintenance.paired(state.context.config, fn ->
+      finish_job(state, job, {:error, {:task_down, reason}})
+    end)
+
     {:noreply, %{state | running: Map.delete(running, ref)}}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
 
   defp poll(state) do
-    state
-    |> materialize_page()
-    |> claim_page()
+    if MirrorMaintenance.available?(state.context.config) do
+      MirrorMaintenance.paired(state.context.config, fn ->
+        state
+        |> materialize_page()
+        |> claim_page()
+      end)
+    else
+      stop_running(state)
+    end
   end
 
   defp materialize_page(state) do
@@ -178,7 +189,11 @@ defmodule ExStorageService.Cluster.Outbox.Dispatcher do
   defp start_job(state, job) do
     task =
       Task.Supervisor.async_nolink(state.task_supervisor, fn ->
-        state.processor.(job, state.context)
+        MirrorMaintenance.paired(state.context.config, fn ->
+          if MirrorMaintenance.available?(state.context.config),
+            do: state.processor.(job, state.context),
+            else: {:error, :cluster_not_ready}
+        end)
       end)
 
     put_in(state.running[task.ref], %{task: task, job: job})
@@ -189,6 +204,19 @@ defmodule ExStorageService.Cluster.Outbox.Dispatcher do
   end
 
   defp renew_running(state) do
+    if MirrorMaintenance.available?(state.context.config) do
+      MirrorMaintenance.paired(state.context.config, fn -> renew_entries(state) end)
+    else
+      stop_running(state)
+    end
+  end
+
+  defp stop_running(state) do
+    Enum.each(state.running, fn {_ref, entry} -> Task.shutdown(entry.task, :brutal_kill) end)
+    %{state | running: %{}}
+  end
+
+  defp renew_entries(state) do
     now_ms = state.clock.()
 
     running =

@@ -48,7 +48,7 @@ defmodule ExStorageService.InstanceSupervisor do
     config = context.config
 
     replica_children =
-      if config.mode == :cluster and config.cluster_data_plane_enabled do
+      if config.mode in [:cluster, :mirror] and config.cluster_data_plane_enabled do
         [
           {Task.Supervisor,
            name: context.replica_task_supervisor, max_children: config.replica_concurrency}

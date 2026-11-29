@@ -784,7 +784,7 @@ defmodule ExStorageService.Metadata.ListIndex.Backfill do
 
   defp complete_sources(Backup, [first | _] = sources) do
     expected =
-      if first.config.mode == :cluster,
+      if first.config.mode in [:cluster, :mirror],
         do: Enum.map(first.config.cluster_members, & &1.id),
         else: [first.config.node_id]
 

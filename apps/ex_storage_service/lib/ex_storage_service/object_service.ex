@@ -9,7 +9,7 @@ defmodule ExStorageService.ObjectService do
   """
 
   alias ExStorageService.BlobStore.{LocalCAS, StagedBlob}
-  alias ExStorageService.Cluster.{ReadCoordinator, WriteCoordinator}
+  alias ExStorageService.Cluster.{MirrorMaintenance, ReadCoordinator, WriteCoordinator}
   alias ExStorageService.Context
   alias ExStorageService.Metadata
   alias ExStorageService.Metadata.OperationIntents
@@ -155,7 +155,7 @@ defmodule ExStorageService.ObjectService do
           {:ok, source}
 
         {:error, :not_found} ->
-          if context.config.mode == :cluster,
+          if context.config.mode in [:cluster, :mirror],
             do: {:error, :all_blob_replicas_unavailable},
             else: {:error, :blob_not_found}
 
@@ -323,14 +323,14 @@ defmodule ExStorageService.ObjectService do
                 commit_quorum_blob(bucket, key, staged, evidence, attributes, opts)
 
               {:error, _reason} = error ->
-                _ = discard_staged(blob_store(opts), staged, blob_opts(opts))
+                _ = discard_replica_stage(staged, context, opts)
                 error
             end
 
           finish_operation_intent(result, opts)
 
         {:error, _reason} = error ->
-          _ = discard_staged(blob_store(opts), staged, blob_opts(opts))
+          _ = discard_replica_stage(staged, context, opts)
           error
       end
     end
@@ -415,12 +415,16 @@ defmodule ExStorageService.ObjectService do
     if state == :unknown, do: ExStorageService.Telemetry.uncertain_operation(:hosted, :unknown)
     operation_id = Keyword.fetch!(metadata_opts(opts), :operation_id)
 
-    case operation_intents(opts).transition(operation_id, state, operation_intent_opts(nil, opts)) do
-      {:ok, %{operation_id: ^operation_id, state: :aborted}} when state == :aborted ->
-        discard_owned_aborted_stage(owned_staged, opts)
-
-      _other ->
-        :ok
+    with {:ok, context} <- context(opts),
+         {:ok, %{operation_id: ^operation_id, state: :aborted}} when state == :aborted <-
+           MirrorMaintenance.paired(context.config, fn ->
+             operation_intents(opts).transition(
+               operation_id,
+               state,
+               operation_intent_opts(nil, opts)
+             )
+           end) do
+      discard_owned_aborted_stage(owned_staged, opts)
     end
 
     error
@@ -899,6 +903,12 @@ defmodule ExStorageService.ObjectService do
     end
   end
 
+  defp discard_replica_stage(staged, %{config: %{mode: :mirror}}, opts),
+    do: blob_store(opts).discard(staged, blob_opts(opts))
+
+  defp discard_replica_stage(staged, _context, opts),
+    do: discard_staged(blob_store(opts), staged, blob_opts(opts))
+
   defp to_plain_map(%_{} = struct), do: Map.from_struct(struct)
   defp to_plain_map(map) when is_map(map), do: map
 
@@ -1035,7 +1045,7 @@ defmodule ExStorageService.ObjectService do
 
   defp strong_read_opts(opts) do
     case context(opts) do
-      {:ok, %Context{config: %{mode: :cluster}}} ->
+      {:ok, %Context{config: %{mode: mode}}} when mode in [:cluster, :mirror] ->
         metadata_opts =
           opts
           |> metadata_opts()
@@ -1050,7 +1060,8 @@ defmodule ExStorageService.ObjectService do
 
   defp ensure_cluster_write_enabled(opts) do
     case context(opts) do
-      {:ok, %Context{config: %{mode: :cluster, cluster_data_plane_enabled: false}}} ->
+      {:ok, %Context{config: %{mode: mode, cluster_data_plane_enabled: false}}}
+      when mode in [:cluster, :mirror] ->
         {:error, :cluster_data_plane_disabled}
 
       {:ok, _context} ->
@@ -1063,7 +1074,8 @@ defmodule ExStorageService.ObjectService do
 
   defp cluster_write?(opts) do
     match?(
-      {:ok, %Context{config: %{mode: :cluster, cluster_data_plane_enabled: true}}},
+      {:ok, %Context{config: %{mode: mode, cluster_data_plane_enabled: true}}}
+      when mode in [:cluster, :mirror],
       context(opts)
     )
   end

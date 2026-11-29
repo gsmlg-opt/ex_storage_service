@@ -14,7 +14,7 @@ defmodule ExStorageService.Storage.Multipart do
   """
 
   alias ExStorageService.BlobStore.LocalCAS
-  alias ExStorageService.Cluster.WriteCoordinator
+  alias ExStorageService.Cluster.{MirrorMaintenance, WriteCoordinator}
   alias ExStorageService.Context
   alias ExStorageService.ObjectService
   alias ExStorageService.BlobStore.Source
@@ -179,7 +179,7 @@ defmodule ExStorageService.Storage.Multipart do
           _ = LocalCAS.discard_unprotected(staged, blob_opts)
         end
 
-        finish_part_intent(result, operation_id, opts)
+        finish_part_intent(result, operation_id, context, opts)
 
       {:error, _reason} = error ->
         _ = LocalCAS.discard_unprotected(staged, blob_opts)
@@ -298,24 +298,33 @@ defmodule ExStorageService.Storage.Multipart do
               end
 
             {:error, _reason} = error ->
-              _ = LocalCAS.discard_unprotected(staged, Context.blob_store_options(context))
+              _ = discard_cluster_stage(context, staged)
               error
           end
 
-        finish_part_intent(result, operation_id, opts)
+        finish_part_intent(result, operation_id, context, opts)
 
       {:error, _reason} = error ->
-        _ = LocalCAS.discard_unprotected(staged, Context.blob_store_options(context))
+        _ = discard_cluster_stage(context, staged)
         error
     end
   end
 
-  defp finish_part_intent({:ok, _etag} = result, operation_id, opts) do
+  # The mirror part transaction already commits its operation intent.
+  defp finish_part_intent(
+         {:ok, _etag} = result,
+         _operation_id,
+         %{config: %{mode: :mirror}},
+         _opts
+       ),
+       do: result
+
+  defp finish_part_intent({:ok, _etag} = result, operation_id, _context, opts) do
     _ = operation_intents(opts).transition(operation_id, :committed)
     result
   end
 
-  defp finish_part_intent({:error, reason} = error, operation_id, opts) do
+  defp finish_part_intent({:error, reason} = error, operation_id, context, opts) do
     state =
       if reason in [
            :metadata_quorum_unavailable,
@@ -328,9 +337,18 @@ defmodule ExStorageService.Storage.Multipart do
          do: :unknown,
          else: :aborted
 
-    _ = operation_intents(opts).transition(operation_id, state)
+    MirrorMaintenance.paired(context.config, fn ->
+      operation_intents(opts).transition(operation_id, state)
+    end)
+
     error
   end
+
+  defp discard_cluster_stage(%{config: %{mode: :mirror}} = context, staged),
+    do: LocalCAS.discard(staged, Context.blob_store_options(context))
+
+  defp discard_cluster_stage(context, staged),
+    do: LocalCAS.discard_unprotected(staged, Context.blob_store_options(context))
 
   defp operation_intents(opts),
     do: Keyword.get(opts, :operation_intents, OperationIntents)
@@ -453,7 +471,9 @@ defmodule ExStorageService.Storage.Multipart do
         {:error, :multipart_completion_conflict}
 
       Map.has_key?(record.value.completion, :hash) ->
-        {:ok, prepared(record_key, record)}
+        with :ok <- ensure_composed_blob(bucket, upload_id, record.value.completion) do
+          {:ok, prepared(record_key, record)}
+        end
 
       true ->
         with {:ok, part_records} <- resolve_part_records(bucket, upload_id, parts),
@@ -479,6 +499,33 @@ defmodule ExStorageService.Storage.Multipart do
               error
           end
         end
+    end
+  end
+
+  # The prepared completion can be mirrored before the assembled object is
+  # published. Its durable parts allow either mirror to resume composition.
+  defp ensure_composed_blob(bucket, upload_id, completion) do
+    case Context.default() do
+      {:ok, %Context{config: %{mode: :mirror}} = context} ->
+        %{hash: hash, etag: etag, size: size, manifest_hash: manifest_hash} = completion
+
+        case LocalCAS.stat(hash, Context.direct_blob_store_options(context)) do
+          {:ok, %{size: ^size}} ->
+            :ok
+
+          _missing_or_incomplete ->
+            with {:ok, part_records} <- resolve_part_records(bucket, upload_id, completion.parts),
+                 {:ok, {^hash, ^etag, ^size, ^manifest_hash}} <-
+                   concatenate_parts(bucket, part_records) do
+              :ok
+            else
+              {:ok, _} -> {:error, :multipart_completion_conflict}
+              {:error, _reason} = error -> error
+            end
+        end
+
+      _other ->
+        :ok
     end
   end
 
@@ -971,7 +1018,8 @@ defmodule ExStorageService.Storage.Multipart do
 
   defp cluster_data_plane? do
     match?(
-      {:ok, %Context{config: %{mode: :cluster, cluster_data_plane_enabled: true}}},
+      {:ok, %Context{config: %{mode: mode, cluster_data_plane_enabled: true}}}
+      when mode in [:cluster, :mirror],
       Context.default()
     )
   end

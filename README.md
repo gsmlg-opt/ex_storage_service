@@ -392,38 +392,38 @@ Repository layout:
 | `ESS_TMP_ROOT` | `${ESS_BLOB_ROOT}/tmp` | Staging files; must share a filesystem with the blob root for atomic publication |
 | `ESS_RA_ROOT` | `${ESS_DATA_ROOT}/ra` | Legacy embedding compatibility value; Concord 3 does not use Ra storage |
 | `ESS_METADATA_ROOT` | `${ESS_DATA_ROOT}/concord` | Node-local Concord/VSR metadata state |
-| `ESS_CONCORD_COMMAND_VERSION` | `0` | Concord command format; accepts only `0` or `1`. Empty restore targets require explicit `1`, retained through recovery, restart and activation; existing databases require explicit migration before switching |
-| `ESS_MODE` | `standalone` | `standalone` for the local service or `cluster` for the guarded three-voter metadata mode |
+| `ESS_CONCORD_COMMAND_VERSION` | `0` | Concord command format. Mirror requires `1`; other modes accept `0` or `1`. Empty restore targets require explicit `1`, retained through recovery, restart and activation; existing databases require explicit migration before switching |
+| `ESS_MODE` | `standalone` | `standalone`, `cluster` (three metadata voters), or `mirror` (two synchronous data nodes) |
 | `ESS_NODE_ROLE` | `data` | Node role: `data` or, in cluster mode, `metadata` |
-| `ESS_NODE_ID` | `default` | Stable voter identity; required in cluster mode and must match one member entry |
+| `ESS_NODE_ID` | `default` in standalone | Stable node identity, required in mirror and cluster modes and matched against the member list |
 | `ESS_NODE_GENERATION` | `1` | Positive storage-node incarnation used to fence stale replica acknowledgements; increment after replacing local storage |
 | `ESS_NODE_ENABLED` | `true` | Persistent placement eligibility control for this node |
 | `ESS_NODE_DRAINING` | `false` | Exclude this node from new placement while retaining existing replicas |
 | `ESS_NODE_ZONE` | none | Optional single-datacenter zone label recorded with node metadata |
 | `ESS_NODE_CAPACITY` | none | Optional positive capacity value recorded for control-plane policy |
-| `ESS_CLUSTER_NAME` | `ex_storage_service` | Stable Concord/VSR group identity; required and identical on every cluster voter |
-| `ESS_CLUSTER_TOPOLOGY` | `none` | Discovery strategy: `static` or `dns` in cluster mode |
-| `ESS_CLUSTER_MEMBERS` | empty | Ordered fixed membership as exactly three `id=node@host` entries |
+| `ESS_CLUSTER_NAME` | `ex_storage_service` in standalone | Stable group name, required and identical on every mirror or cluster member |
+| `ESS_CLUSTER_TOPOLOGY` | `none` | Discovery strategy. Mirror and cluster default to `static` and also support `dns` |
+| `ESS_CLUSTER_MEMBERS` | empty | Ordered fixed membership as `id=node@host` entries: three in cluster mode, two in mirror mode |
 | `ESS_CLUSTER_SEEDS` | other members | Comma-separated Erlang nodes for static discovery or DNS queries for DNS discovery |
-| `ESS_CLUSTER_BOOTSTRAP` | `false` | Set `true` on all three voters only for the first start of an entirely empty cluster |
+| `ESS_CLUSTER_BOOTSTRAP` | `false` | Set `true` on all members only for the first start of an entirely empty cluster or mirror |
 | `ESS_INTERNAL_BIND` | `127.0.0.1` | Numeric IPv4 or IPv6 address for the private blob transport listener |
 | `ESS_INTERNAL_PORT` | `9100` | Private blob transport port, from 1 through 65535 |
-| `ESS_INTERNAL_ADVERTISED_URL` | none | Peer-reachable HTTP(S) base URL; required on cluster data nodes |
-| `ESS_INTERNAL_SECRET` | none | Shared HMAC secret; at least 32 bytes on every production cluster node |
+| `ESS_INTERNAL_ADVERTISED_URL` | none | Peer-reachable HTTP(S) base URL, required on mirror and cluster data nodes |
+| `ESS_INTERNAL_SECRET` | none | Shared HMAC secret; at least 32 bytes on every production mirror or cluster node |
 | `ESS_INTERNAL_TLS_CERTFILE` | none | Internal listener TLS certificate path; configure with the key path |
 | `ESS_INTERNAL_TLS_KEYFILE` | none | Internal listener TLS private-key path; configure with the certificate path |
 | `ESS_INTERNAL_AUTH_SKEW_SECONDS` | `300` | Positive timestamp-skew and replay-window bound for internal requests |
-| `ESS_REPLICATION_FACTOR` | `1` standalone, `2` cluster | Desired blob replica count; must be at least 1 |
-| `ESS_WRITE_QUORUM` | `1` standalone, `2` cluster | Required durable writes; must satisfy `1 <= W <= RF` |
-| `ESS_ALLOW_DEGRADED_WRITES` | `false` | Explicitly permit a cluster commit with at least one durable replica; records degraded durability and mandatory repair |
+| `ESS_REPLICATION_FACTOR` | `1` standalone, `2` mirror/cluster | Desired blob replica count; must be at least 1 |
+| `ESS_WRITE_QUORUM` | `1` standalone, `2` mirror/cluster | Required durable writes; must satisfy `1 <= W <= RF` |
+| `ESS_ALLOW_DEGRADED_WRITES` | `false` | Enabled and required in mirror mode. Explicitly permit a cluster commit with at least one durable replica; records degraded durability and mandatory repair |
 | `ESS_REPLICA_CONCURRENCY` | `4` | Instance-wide maximum number of concurrent remote blob transfers |
 | `ESS_REPAIR_CONCURRENCY` | `2` | Concurrency bound shared by durable repair, scrub, and cleanup jobs |
-| `ESS_REPAIR_ENABLED` | `true` on cluster data nodes | Enable deterministic repair/rebalance/drain cleanup planning and handlers |
-| `ESS_SCRUB_ENABLED` | `true` on cluster data nodes | Enable rate-limited checksum scrub planning and handlers |
+| `ESS_REPAIR_ENABLED` | `true` on mirror and cluster data nodes | Enable deterministic repair/rebalance/drain cleanup planning and handlers |
+| `ESS_SCRUB_ENABLED` | `true` on mirror and cluster data nodes | Enable rate-limited checksum scrub planning and handlers |
 | `ESS_ORPHAN_GRACE_SECONDS` | `86400` | Minimum grace period before later GC may consider unreferenced pre-commit blobs |
-| `ESS_CLUSTER_DATA_PLANE_ENABLED` | `false` | Explicitly activate quorum blob writes on cluster data nodes |
-| `ESS_PUBLIC_S3_ENABLED` | `true` standalone, `false` cluster | Start public S3; cluster data nodes must enable the data plane first |
-| `ESS_WEB_ENABLED` | `true` | Start the Phoenix admin listener |
+| `ESS_CLUSTER_DATA_PLANE_ENABLED` | `true` in mirror, otherwise `false` | Explicitly activate quorum blob writes on cluster data nodes |
+| `ESS_PUBLIC_S3_ENABLED` | `true` standalone/mirror, `false` cluster | Start public S3; cluster data nodes must enable the data plane first |
+| `ESS_WEB_ENABLED` | `false` in mirror, otherwise `true` | Start the Phoenix admin listener in standalone mode. Mirror and cluster require the listener disabled |
 | `ESS_METADATA_SCHEMA` | `v2` | Metadata activation decision; `v1` permits compatibility reads but rejects object mutations |
 | `ESS_S3_PORT` | `9000` | S3 API port |
 | `ESS_S3_REGION` | `us-east-1` | Hosted bucket location and region response headers; preserves accepted SigV4 region scopes |
@@ -443,6 +443,63 @@ not the commit date or GitHub release publication time. The Build and Release
 workflows supply these values; the release Git ref is the intended version tag,
 and its SHA identifies the checked-out source before the version-bump commit.
 These values are embedded in the release and do not require Git at runtime.
+
+### Native two-host mirror
+
+Set `ESS_MODE=mirror` on two hosts with independent durable volumes. Each S3
+address accepts requests. Concord orders metadata updates through one owner,
+and ESS confirms healthy writes after the data and metadata are durable on
+both hosts. After either host stops, the eligible survivor accepts reads and
+writes using its local disk. During this period new writes have one copy.
+This mode supports hosted buckets. Cloud-cache PUT and copies to cloud-backed
+destinations retain the cluster mode restrictions.
+
+Example shared configuration for a pair on a private LAN:
+
+```sh
+ESS_MODE=mirror
+ESS_CLUSTER_NAME=storage-pair
+ESS_CLUSTER_MEMBERS=a=ess@10.0.0.11,b=ess@10.0.0.12
+ESS_CLUSTER_BOOTSTRAP=true
+ESS_S3_AUTH_ENABLED=true
+```
+
+On host A, set `ESS_NODE_ID=a`, `ESS_INTERNAL_BIND=10.0.0.11`,
+`ESS_INTERNAL_ADVERTISED_URL=http://10.0.0.11:9100`, and start the release
+with `RELEASE_DISTRIBUTION=name` and `RELEASE_NODE=ess@10.0.0.11`. Use
+`b` and `10.0.0.12` on host B. Configure the same private `RELEASE_COOKIE`,
+`ESS_INTERNAL_SECRET` (at least 32 bytes) and `ESS_MASTER_KEY` on both.
+Keep Erlang distribution and the authenticated private transport on the
+trusted network. For this host-IP example, use `--network host` if running
+the image through Docker or Podman. Each host needs its own persistent
+`/data` volume. Use fresh metadata and blob roots on first startup.
+The first entry in the ordered member list is the initial owner.
+The admin web listener is disabled in mirror mode. Once both S3 endpoints
+are ready, use the release console (`bin/ess remote`) on either host to
+provision credentials through `ExStorageService.IAM.User.create_user/1`,
+`Policy.create_policy/2`, `Policy.attach_policy/2` and
+`AccessKey.create_access_key/1` in the same IAM namespace. The credentials
+and policies apply at both addresses.
+
+Start both hosts once with bootstrap enabled, then set
+`ESS_CLUSTER_BOOTSTRAP=false` for subsequent starts. Monitor
+`GET /health/ready` at each S3 address. After a failure, restart the missing
+host with its original identity and volumes. ESS replays intervening metadata
+and verifies or transfers the referenced CAS files, including multipart parts,
+before that host can take over. After a simultaneous shutdown, start both hosts
+to establish which journal is current. Keep enough space for the metadata
+journal and retained object bytes. The legacy CAS collectors and packer are
+disabled in mirror mode. The VSR bundle restore workflow supports standalone
+and three-voter restores.
+
+During a network partition, direct clients to one side until both journals
+and object stores synchronize again. ESS requires paired acknowledgements for
+autonomous metadata maintenance. Embedded applications must apply the same
+rule to additional background writers. Selecting `ESS_MODE=mirror` opts into
+the single-writer deployment contract. A common client address or client retry policy can
+be provided by the deployment.
+
+### Three-voter cluster
 
 Standalone local storage remains the default with RF=1/W=1. Phase 4 also
 supports a fixed, ordered three-voter Concord metadata cluster with static or
@@ -680,8 +737,8 @@ with existing metadata, retain a complete backup of the old metadata state and p
 explicit export/restore boundary; starting the new binary creates or recovers
 only the VSR state under `ESS_METADATA_ROOT`.
 
-The core requires Concord `~> 3.1.17`; the lockfile selects matching Concord,
-Viewstamped Replication and ExTurso 3.1.18 packages. They retain the 3.1.2 fixes for
+The core requires Concord `~> 3.2.0`; the lockfile selects matching Concord,
+Viewstamped Replication and ExTurso 3.2.0 packages. They retain the 3.1.2 fixes for
 committed-prefix transition validation, primary-discovery read deadlines, native
 range pagination and new-backup checksum portability. Version 3.1.4 makes supported
 direct put/delete compatibility-view and observer updates incremental and bounds

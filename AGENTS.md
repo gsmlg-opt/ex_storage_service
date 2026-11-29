@@ -237,6 +237,14 @@ enforces decoded object size.
   `ESS_CLUSTER_DATA_PLANE_ENABLED`, and `ESS_PUBLIC_S3_ENABLED`. Defaults must
   preserve standalone RF=1/W=1 behavior, and cluster mode must not expose the
   public S3 writer while its data plane is disabled.
+- `ESS_MODE=mirror` selects two data nodes with the same ordered
+  `ESS_CLUSTER_MEMBERS`, distinct Erlang identities and per-host persistent
+  roots. This is the explicit single-writer-on-partition deployment contract,
+  including background writers. Mirror uses Concord's synchronous pair engine
+  (command version 1), RF=2/W=2 while healthy and single-owner writes on failure.
+  Fresh and cold-restarted pairs must handshake before a node can take over.
+  Returning nodes verify the external CAS inventory before regaining eligibility.
+  Keep the three-voter VSR behavior for `ESS_MODE=cluster`.
 - Cluster metadata variables are `ESS_NODE_ROLE`, `ESS_NODE_ID`,
   `ESS_NODE_GENERATION`, `ESS_NODE_ENABLED`, `ESS_NODE_DRAINING`,
   `ESS_NODE_ZONE`, `ESS_NODE_CAPACITY`,
@@ -303,8 +311,8 @@ enforces decoded object size.
   Defaults must start the existing standalone instance and both listeners.
   `ESS_DATA_ROOT` remains the compatibility fallback for split roots.
   `ESS_RA_ROOT` is retained as a legacy embedding compatibility value but is
-  not used by Concord 3. Require Concord `~> 3.1.17` with matching VSR/ExTurso
-  packages; the umbrella lock selects 3.1.18, including owned normal multi-voter
+  not used by Concord 3. Require Concord `~> 3.2.0` with matching VSR/ExTurso
+  packages; the umbrella lock selects 3.2.0, including owned normal multi-voter
   write/apply and singleton-heartbeat transitions (Concord #105), plus normal
   multi-voter reads/barriers and late acknowledgements (Concord #112).
   Recovery, state-transfer and different-view paths retain exhaustive validation.

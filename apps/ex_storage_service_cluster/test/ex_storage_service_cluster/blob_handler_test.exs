@@ -62,6 +62,26 @@ defmodule ExStorageServiceCluster.BlobHandlerTest do
     assert {:ok, %{size: 22}} = LocalCAS.stat(hash, opts[:blob_store_opts])
   end
 
+  test "an authenticated mirror PUT repairs invalid bytes at its content hash", %{opts: opts} do
+    data = "durable-copy"
+    hash = sha256(data)
+    assert request(:put, hash, data, byte_size(data), opts).status == 200
+
+    path = LocalCAS.blob_path(hash, opts[:blob_store_opts])
+    File.write!(path, "corrupt-copy")
+    mirror_opts = Keyword.put(opts, :repair_corrupt_blob, true)
+
+    assert request(:head, hash, "", "-", mirror_opts).status == 422
+    assert request(:put, hash, data, byte_size(data), opts).status == 409
+    assert File.read!(path) == "corrupt-copy"
+    assert request(:put, hash, "counterfeit", byte_size("counterfeit"), mirror_opts).status == 422
+    assert File.read!(path) == "corrupt-copy"
+
+    assert request(:put, hash, data, byte_size(data), mirror_opts).status == 200
+    assert request(:head, hash, "", "-", mirror_opts).status == 200
+    assert File.read!(path) == data
+  end
+
   @tag :tmp_dir
   test "wrong hash and declared size never publish a ready blob", %{opts: opts} do
     data = "wrong-content"

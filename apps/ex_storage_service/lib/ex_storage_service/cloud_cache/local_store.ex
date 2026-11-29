@@ -13,6 +13,7 @@ defmodule ExStorageService.CloudCache.LocalStore do
   """
 
   alias ExStorageService.CloudCache.Config
+  alias ExStorageService.Cluster.MirrorMaintenance
   alias ExStorageService.Metadata.{BucketLifecycle, ListIndex}
   alias ExStorageService.Metadata.Backend.Concord, as: Backend
 
@@ -299,7 +300,9 @@ defmodule ExStorageService.CloudCache.LocalStore do
         failure: []
       }
 
-      case backend.transaction(spec, read_opts(opts)) do
+      result = MirrorMaintenance.paired(fn -> backend.transaction(spec, read_opts(opts)) end)
+
+      case result do
         {:ok, %{succeeded: true}} -> {:ok, before, after_index}
         {:ok, %{succeeded: false}} -> update_index(bucket, change, config, opts, attempts - 1)
         {:error, _} = error -> error

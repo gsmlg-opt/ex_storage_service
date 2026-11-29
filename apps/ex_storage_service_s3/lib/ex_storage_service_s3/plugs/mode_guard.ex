@@ -53,7 +53,7 @@ defmodule ExStorageServiceS3.Plugs.ModeGuard do
 
   defp cluster? do
     case ExStorageService.Context.default() do
-      {:ok, %{config: %{mode: :cluster}}} -> true
+      {:ok, %{config: %{mode: mode}}} when mode in [:cluster, :mirror] -> true
       _ -> false
     end
   end

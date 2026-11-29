@@ -221,6 +221,59 @@ defmodule ExStorageService.Cluster.WriteCoordinatorTest do
   end
 
   @tag :tmp_dir
+  test "a healthy mirror still requires both acknowledgements when the blob listener fails",
+       %{tmp_dir: tmp_dir} do
+    context = mirror_context(tmp_dir)
+    {:ok, staged} = LocalCAS.stage("healthy mirror", Context.blob_store_options(context))
+
+    assert {:error, :blob_write_quorum_unavailable} =
+             WriteCoordinator.ensure_blob(context, staged,
+               placement_records: records(),
+               transport: Transport,
+               transport_opts: [test_pid: self(), put_result: :fail],
+               mirror_status: fn ->
+                 {:ok, %{leader: node(), armed: true, peer_armed: true, state: :mirrored}}
+               end,
+               replication_factor: 1,
+               write_quorum: 1,
+               allow_degraded_writes: true
+             )
+
+    assert_received {:put, "node-b", _hash, _request_id}
+  end
+
+  @tag :tmp_dir
+  test "only the metadata owner can make a degraded mirror write", %{tmp_dir: tmp_dir} do
+    context = mirror_context(tmp_dir)
+    {:ok, staged} = LocalCAS.stage("owner copy", Context.blob_store_options(context))
+
+    assert {:ok, %{durability: :degraded, missing_node_ids: ["node-b"]}} =
+             WriteCoordinator.ensure_blob(context, staged,
+               placement_records: records(),
+               transport: Transport,
+               transport_opts: [test_pid: self()],
+               mirror_status: fn ->
+                 {:ok, %{leader: node(), armed: true, peer_armed: false, state: :degraded}}
+               end,
+               allow_degraded_writes: false
+             )
+
+    refute_received {:head, _id, _hash, _request_id}
+
+    {:ok, staged} = LocalCAS.stage("follower copy", Context.blob_store_options(context))
+
+    assert {:error, :blob_write_quorum_unavailable} =
+             WriteCoordinator.ensure_blob(context, staged,
+               placement_records: records(),
+               transport: Transport,
+               transport_opts: [test_pid: self(), put_result: :fail],
+               mirror_status: fn ->
+                 {:ok, %{leader: :other_node, armed: false, peer_armed: true, state: :recovering}}
+               end
+             )
+  end
+
+  @tag :tmp_dir
   test "stale node generations cannot satisfy quorum", %{tmp_dir: tmp_dir} do
     context = context(tmp_dir)
     body = "stale-generation"
@@ -324,6 +377,11 @@ defmodule ExStorageService.Cluster.WriteCoordinatorTest do
       )
 
     Context.new(config)
+  end
+
+  defp mirror_context(tmp_dir) do
+    context = context(tmp_dir, true)
+    %{context | config: %{context.config | mode: :mirror}}
   end
 
   defp records do

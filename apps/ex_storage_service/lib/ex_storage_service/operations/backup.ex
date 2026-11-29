@@ -455,6 +455,9 @@ defmodule ExStorageService.Operations.Backup do
     end
   end
 
+  defp target_mapping(%{config: %{mode: :mirror}}, _manifest),
+    do: {:error, :mirror_restore_unsupported}
+
   defp target_mapping(context, manifest) do
     source = Enum.find(manifest["nodes"], &(&1["id"] == context.config.node_id))
     cluster = context.config.mode == :cluster
@@ -896,7 +899,7 @@ defmodule ExStorageService.Operations.Backup do
     ids = Enum.map(sources, & &1.config.node_id)
 
     expected =
-      if context.config.mode == :cluster,
+      if context.config.mode in [:cluster, :mirror],
         do: Enum.map(context.config.cluster_members, & &1.id),
         else: [context.config.node_id]
 

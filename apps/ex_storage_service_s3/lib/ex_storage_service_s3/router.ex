@@ -30,6 +30,7 @@ defmodule ExStorageServiceS3.Router do
   alias ExStorageServiceS3.Presigned
 
   plug :assign_request_id
+  plug :mirror_readiness
   plug :fetch_query
   plug ExStorageServiceS3.Plugs.Cors
   plug :check_presigned_auth
@@ -80,6 +81,26 @@ defmodule ExStorageServiceS3.Router do
       conn
       |> put_resp_header("content-type", "application/json")
       |> send_resp(200, body)
+    end
+  end
+
+  defp mirror_readiness(%{method: "GET", request_path: path} = conn, _opts)
+       when path in ["/health", "/health/ready", "/health/status"],
+       do: conn
+
+  defp mirror_readiness(conn, _opts) do
+    if Application.get_env(:concord, :mirror) &&
+         not ExStorageService.Cluster.Readiness.ready?() do
+      conn
+      |> ExStorageServiceS3.Handlers.Shared.error_response(
+        "ServiceUnavailable",
+        "Mirror is recovering.",
+        conn.request_path,
+        conn.assigns.request_id
+      )
+      |> halt()
+    else
+      conn
     end
   end
 

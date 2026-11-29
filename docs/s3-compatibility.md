@@ -1,11 +1,15 @@
 # ESS S3 compatibility
 
 This documents the ESS general-purpose, path-style support profile under
-ESS-S3-HARDENING-001. Hosted standalone remains RF=1/W=1; cluster remains RF=2/W=2.
+ESS-S3-HARDENING-001. Hosted standalone uses RF=1/W=1 and cluster defaults
+to RF=2/W=2. A [two-host mirror](../README.md#native-two-host-mirror) confirms
+healthy writes on both hosts and accepts single-copy writes on an eligible
+survivor. The mirror S3 test covers both ingress addresses, failover in each
+direction, multipart recovery and cold restart.
 The operation matrix below describes implemented behavior and its named tests.
 It does not claim complete AWS parity or production validation.
 
-The current candidate locks published Concord/VSR/ExTurso 3.1.17, the coordinated
+The following historical acceptance run used published Concord/VSR/ExTurso 3.1.17, the coordinated
 HTTP 1.0.0-rc.10 family, Gaoxy 0.15.2, Bundler 10.1.5 and Phoenix DuskMoon 10.1.1.
 Concord 3.1.17 retains the bounded periodic-statistics repair for
 [Concord #119](https://github.com/gsmlg-dev/concord/issues/119). ESS keeps

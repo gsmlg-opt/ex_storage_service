@@ -129,16 +129,18 @@ defmodule ExStorageService.Storage.PackerTest do
     assert File.exists?(CAS.blob_path(hash))
   end
 
-  test "cluster mode leaves local blobs unpacked until pack metadata is node scoped" do
+  test "cluster and mirror mode leave local blobs unpacked" do
     {_bucket, hash, _} = put_and_reference("cluster-pack-guard-#{System.unique_integer()}")
 
-    assert {:ok,
-            %{
-              pack_hash: nil,
-              packed: 0,
-              loose_deleted: 0,
-              disabled: :cluster_mode
-            }} = Packer.pack_now(mode: :cluster, cold_after: 0, min_blobs: 1)
+    for mode <- [:cluster, :mirror] do
+      assert {:ok,
+              %{
+                pack_hash: nil,
+                packed: 0,
+                loose_deleted: 0,
+                disabled: :cluster_mode
+              }} = Packer.pack_now(mode: mode, cold_after: 0, min_blobs: 1)
+    end
 
     assert File.exists?(CAS.blob_path(hash))
     assert {:ok, %{state: :active}} = Metadata.get_blob_meta(hash)

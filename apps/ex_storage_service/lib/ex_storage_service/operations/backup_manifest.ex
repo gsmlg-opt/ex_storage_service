@@ -352,7 +352,8 @@ defmodule ExStorageService.Operations.BackupManifest do
           is_map(value) and Map.get(value, :state) not in [:ready, "ready"] ->
           {:error, :listing_index_not_quiesced}
 
-        mode in [:cluster, "cluster"] and String.starts_with?(key, "blob:sha256:") and
+        mode in [:cluster, "cluster", :mirror, "mirror"] and
+          String.starts_with?(key, "blob:sha256:") and
           is_map(value) and Map.get(value, :state) == :packed ->
           {:error, :packed_cluster_restore_unsupported}
 

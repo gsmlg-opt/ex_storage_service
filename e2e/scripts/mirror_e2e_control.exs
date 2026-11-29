@@ -1,0 +1,108 @@
+target = System.fetch_env!("ESS_MIRROR_E2E_TARGET") |> String.to_atom()
+timeout = 30_000
+
+case System.argv() do
+  ["seed"] ->
+    source = """
+    alias ExStorageService.IAM.{AccessKey, Policy, User}
+
+    with {:ok, user} <- User.create_user("mirror-e2e"),
+         {:ok, policy} <- Policy.create_policy("mirror-e2e", Policy.full_access_statements()),
+         :ok <- Policy.attach_policy(user.id, policy.id),
+         {:ok, _key} <- AccessKey.create_fixed_access_key(user.id, access_key_id, secret_access_key) do
+      :ok
+    else
+      _other -> :seed_failed
+    end
+    """
+
+    bindings = [
+      access_key_id: System.fetch_env!("ESS_MIRROR_E2E_ACCESS_KEY"),
+      secret_access_key: System.fetch_env!("ESS_MIRROR_E2E_SECRET_KEY")
+    ]
+
+    case :rpc.call(target, Code, :eval_string, [source, bindings], timeout) do
+      {:ok, _bindings} -> :ok
+      _other -> raise "could not seed the disposable mirror IAM credential"
+    end
+
+  ["status", state, peer, leader] ->
+    matches? =
+      case :rpc.call(target, Concord.Engine.Mirror, :status, [[]], 5_000) do
+        {:ok, %{state: actual, peer: configured_peer, leader: current_leader}} ->
+          Atom.to_string(actual) == state and Atom.to_string(configured_peer) == peer and
+            (leader == "" or Atom.to_string(current_leader) == leader)
+
+        _other ->
+          false
+      end
+
+    unless matches?, do: System.halt(1)
+
+  ["index"] ->
+    {:ok, %{index: index}} =
+      :rpc.call(target, Concord.Engine.Mirror, :routing_status, [[]], 5_000)
+
+    IO.puts(index)
+
+  ["peer_cookie", peer, action] ->
+    cookie =
+      case action do
+        "cut" -> :crypto.strong_rand_bytes(16) |> Base.encode16() |> String.to_atom()
+        "restore" -> Node.get_cookie()
+      end
+
+    true = :rpc.call(target, :erlang, :set_cookie, [String.to_atom(peer), cookie], 5_000)
+
+  ["disconnect", peer] ->
+    result = :rpc.call(target, Node, :disconnect, [String.to_atom(peer)], 5_000)
+    unless is_boolean(result), do: System.halt(1)
+
+  ["sweep"] ->
+    # Run exactly the scheduled GC callback with a disposable upload eligible at age > 0.
+    state = %{max_age: 0, interval: :timer.hours(1)}
+
+    {:noreply, ^state} =
+      :rpc.call(
+        target,
+        ExStorageService.Storage.MultipartGC,
+        :handle_info,
+        [:sweep, state],
+        10_000
+      )
+
+  ["prepare", bucket, upload | etags] ->
+    parts =
+      etags
+      |> Enum.with_index(1)
+      |> Enum.map(fn {etag, index} -> {index, String.trim(etag, "\"")} end)
+
+    case :rpc.call(
+           target,
+           ExStorageService.Storage.Multipart,
+           :prepare_complete_upload,
+           [bucket, upload, parts],
+           timeout
+         ) do
+      {:ok, _prepared} -> :ok
+      _other -> raise "could not prepare the multipart completion before the crash"
+    end
+
+  ["copies" | hashes] ->
+    ready? =
+      Enum.all?(hashes, fn hash ->
+        case :rpc.call(target, ExStorageService.Metadata.BlobLocations, :list, [hash], 5_000) do
+          {:ok, locations} ->
+            locations
+            |> Enum.filter(&(&1.location.state == :ready and &1.location.node_generation == 1))
+            |> Enum.map(& &1.location.node_id)
+            |> Enum.sort()
+            |> Kernel.==(["a", "b"])
+
+          _other ->
+            false
+        end
+      end)
+
+    unless ready?, do: System.halt(1)
+end

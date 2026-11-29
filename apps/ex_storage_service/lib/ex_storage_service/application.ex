@@ -23,7 +23,7 @@ defmodule ExStorageService.Application do
     opts = [strategy: :one_for_one, name: ExStorageService.Supervisor]
     result = Supervisor.start_link(children(config), opts)
 
-    if config.mode == :cluster, do: log_cluster_readiness()
+    if config.mode in [:cluster, :mirror], do: log_cluster_readiness()
 
     if config.mode == :standalone and config.auto_start and Code.ensure_loaded?(Mix) and
          Mix.env() == :dev do
@@ -55,7 +55,7 @@ defmodule ExStorageService.Application do
 
   defp cluster_infrastructure(config) do
     Topology.children(config) ++
-      if(config.mode == :cluster, do: [{NodeRegistrar, config: config}], else: [])
+      if(config.mode in [:cluster, :mirror], do: [{NodeRegistrar, config: config}], else: [])
   end
 
   defp instance_config! do

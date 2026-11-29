@@ -114,5 +114,11 @@ defmodule ExStorageService.Metadata.Backend.Concord do
   defp normalize_availability_error({:error, :quorum_unavailable}), do: {:error, :timeout}
   defp normalize_availability_error({:error, :not_ready}), do: {:error, :cluster_not_ready}
   defp normalize_availability_error({:error, :view_change}), do: {:error, :cluster_not_ready}
+
+  defp normalize_availability_error(
+         {:error, {:mirror_artifacts_unavailable, :blob_write_quorum_unavailable}}
+       ),
+       do: {:error, :blob_write_quorum_unavailable}
+
   defp normalize_availability_error(result), do: result
 end

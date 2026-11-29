@@ -7,13 +7,14 @@ defmodule ExStorageService.Cluster.DataReadiness do
   authenticated internal transport health endpoint.
   """
 
-  alias ExStorageService.Cluster.Membership
+  alias ExStorageService.Cluster.{Membership, Readiness}
   alias ExStorageService.{Context, Names}
   alias ExStorageService.Storage.Engine
 
   @spec check(Context.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def check(%Context{} = context, opts \\ []) do
-    with :ok <- local_storage_ready(context, opts),
+    with {:ok, required} <- required_quorum(context.config, opts),
+         :ok <- local_storage_ready(context, opts),
          {:ok, members} <- membership(opts).members(context.config, metadata_opts(opts)) do
       eligible =
         Enum.filter(members, fn %{node: node} ->
@@ -24,11 +25,12 @@ defmodule ExStorageService.Cluster.DataReadiness do
       {local, remote} =
         Enum.split_with(eligible, &(&1.node.node_id == context.config.node_id))
 
-      healthy =
-        Enum.count(local, &local_member_healthy?(&1.node, context)) +
-          healthy_remote_count(remote, context, opts)
+      local_count = Enum.count(local, &local_member_healthy?(&1.node, context))
 
-      required = context.config.write_quorum
+      healthy =
+        if context.config.mode == :mirror and required == 1,
+          do: local_count,
+          else: local_count + healthy_remote_count(remote, context, opts)
 
       if healthy >= required do
         {:ok,
@@ -43,6 +45,15 @@ defmodule ExStorageService.Cluster.DataReadiness do
       end
     end
   end
+
+  defp required_quorum(%{mode: :mirror}, opts) do
+    readiness_opts = Keyword.take(opts, [:timeout, :backend])
+
+    with {:ok, status} <- Readiness.check(readiness_opts),
+         do: Readiness.mirror_write_quorum(status)
+  end
+
+  defp required_quorum(config, _opts), do: {:ok, config.write_quorum}
 
   defp local_member_healthy?(node, context),
     do: node.generation == context.config.node_generation

@@ -283,6 +283,28 @@ When finished, remove the test container and its volume:
 docker rm -fv rustfs-server
 ```
 
+## Native two-node mirror acceptance
+
+Run from the repository root on the supported Ubuntu 26.04 native toolchain.
+Install `e2e/hardening-requirements.txt` into the Python environment first.
+
+```bash
+MIX_ENV=prod mix compile --warnings-as-errors
+/absolute/venv/bin/python e2e/run_mirror_acceptance.py
+```
+
+To exercise the packaged runtime, build `MIX_ENV=prod mix release ess` and
+pass `--release-bin _build/prod/rel/ess/bin/ess` to the runner.
+
+The runner starts two independent ESS processes with separate stores and
+signed S3 clients. It verifies synchronous acknowledgements, degraded writes
+after either process dies, stale-start gating, durable catch-up, and recovery
+after a cold restart. It also disconnects only the Erlang distribution link,
+allows one S3 writer, and checks that multipart GC on the other process leaves
+its metadata journal unchanged. JSON Lines on stdout record the lifecycle.
+The runner stops its processes and retains their isolated data and logs at the
+path in the first receipt.
+
 ## Three-node active-active run
 
 The cluster harness starts three distributed Erlang OS processes with isolated

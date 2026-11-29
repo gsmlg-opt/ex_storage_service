@@ -62,7 +62,8 @@ defmodule ExStorageService.Cluster.Health do
     end
   end
 
-  defp data_node_readiness(%Context{config: %{mode: :cluster}} = context, opts) do
+  defp data_node_readiness(%Context{config: %{mode: mode}} = context, opts)
+       when mode in [:cluster, :mirror] do
     provider =
       Keyword.get(
         opts,

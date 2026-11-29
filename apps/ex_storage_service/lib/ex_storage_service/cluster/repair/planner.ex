@@ -9,7 +9,7 @@ defmodule ExStorageService.Cluster.Repair.Planner do
 
   use GenServer
 
-  alias ExStorageService.Cluster.{Membership, Placement}
+  alias ExStorageService.Cluster.{Membership, MirrorMaintenance, Placement}
   alias ExStorageService.Metadata.Backend.Concord, as: ConcordBackend
   alias ExStorageService.Metadata.{BlobCatalog, BlobLocations, Keys, Outbox}
   alias ExStorageService.Metadata.Models.{Blob, BlobLocation}
@@ -217,6 +217,12 @@ defmodule ExStorageService.Cluster.Repair.Planner do
            }}
           | {:error, term()}
   def run_page(%Context{} = context, shard, cursor \\ nil, limit \\ 100, opts \\ []) do
+    MirrorMaintenance.paired(context.config, fn ->
+      plan_page(context, shard, cursor, limit, opts)
+    end)
+  end
+
+  defp plan_page(context, shard, cursor, limit, opts) do
     local_node_id = context.config.node_id
 
     with {:ok, members} <- membership(opts).members(context.config, metadata_opts(opts)),
@@ -414,7 +420,15 @@ defmodule ExStorageService.Cluster.Repair.Planner do
   defp outbox(opts), do: Keyword.get(opts, :outbox, Outbox)
   defp backend(opts), do: Keyword.get(opts, :backend, ConcordBackend)
 
-  defp scan(%{queue: []} = state) do
+  defp scan(state) do
+    if MirrorMaintenance.available?(state.context.config) do
+      MirrorMaintenance.paired(state.context.config, fn -> scan_next(state) end)
+    else
+      state
+    end
+  end
+
+  defp scan_next(%{queue: []} = state) do
     case membership(state.planner_opts).members(
            state.context.config,
            metadata_opts(state.planner_opts)
@@ -431,15 +445,15 @@ defmodule ExStorageService.Cluster.Repair.Planner do
             cycle: empty_cycle()
         }
 
-        if queue == [], do: state, else: scan(state)
+        if queue == [], do: state, else: scan_next(state)
 
       {:error, _reason} ->
         state
     end
   end
 
-  defp scan(%{queue: [shard | rest]} = state) do
-    case run_page(
+  defp scan_next(%{queue: [shard | rest]} = state) do
+    case plan_page(
            state.context,
            shard,
            state.cursor,

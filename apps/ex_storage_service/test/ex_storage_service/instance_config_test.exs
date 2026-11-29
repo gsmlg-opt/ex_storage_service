@@ -26,6 +26,34 @@ defmodule ExStorageService.InstanceConfigTest do
     cluster_data_plane_enabled: false
   ]
 
+  test "mirror uses two distinct data nodes and requires mirrored v2 writes and repair" do
+    pair =
+      @cluster_opts
+      |> Keyword.merge(mode: :mirror, cluster_members: Enum.take(@cluster_members, 2))
+      |> Keyword.drop([:cluster_data_plane_enabled, :public_s3_enabled, :web_enabled])
+
+    assert {:ok, config} = InstanceConfig.new(pair)
+    assert config.internal_transport_enabled and config.public_s3_enabled
+    assert config.cluster_data_plane_enabled and config.allow_degraded_writes
+    assert config.replication_factor == 2 and config.write_quorum == 2
+    assert config.workers.repair
+    refute config.workers.packer
+
+    for invalid <- [
+          [node_role: :metadata],
+          [cluster_members: @cluster_members],
+          [cluster_members: List.duplicate(hd(@cluster_members), 2)],
+          [replication_factor: 1, write_quorum: 1],
+          [replication_factor: 3],
+          [write_quorum: 1],
+          [allow_degraded_writes: false],
+          [workers: [repair: false]],
+          [metadata_schema: :v1]
+        ] do
+      assert {:error, _} = pair |> Keyword.merge(invalid) |> InstanceConfig.new()
+    end
+  end
+
   test "current standalone defaults are valid" do
     assert {:ok, config} = InstanceConfig.new([])
     assert config.mode == :standalone

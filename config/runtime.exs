@@ -64,21 +64,25 @@ blob_root = System.get_env("ESS_BLOB_ROOT", Path.join(data_root, "cas"))
 tmp_root = System.get_env("ESS_TMP_ROOT", Path.join(blob_root, "tmp"))
 ra_root = System.get_env("ESS_RA_ROOT", Path.join(data_root, "ra"))
 metadata_root = System.get_env("ESS_METADATA_ROOT", Path.join(data_root, "concord"))
-web_enabled? = parse_boolean.("ESS_WEB_ENABLED", "true")
-
-concord_command_version =
-  case System.get_env("ESS_CONCORD_COMMAND_VERSION", "0") do
-    "0" -> 0
-    "1" -> 1
-    value -> raise "ESS_CONCORD_COMMAND_VERSION must be 0 or 1, got: #{inspect(value)}"
-  end
 
 mode =
   case System.get_env("ESS_MODE", "standalone") |> String.downcase() do
     "standalone" -> :standalone
     "cluster" -> :cluster
-    value -> raise "ESS_MODE must be standalone or cluster, got: #{inspect(value)}"
+    "mirror" -> :mirror
+    value -> raise "ESS_MODE must be standalone, cluster, or mirror, got: #{inspect(value)}"
   end
+
+concord_command_version =
+  case System.get_env("ESS_CONCORD_COMMAND_VERSION", if(mode == :mirror, do: "1", else: "0")) do
+    "0" -> 0
+    "1" -> 1
+    value -> raise "ESS_CONCORD_COMMAND_VERSION must be 0 or 1, got: #{inspect(value)}"
+  end
+
+distributed? = mode in [:cluster, :mirror]
+mirror_default = to_string(mode == :mirror)
+web_enabled? = parse_boolean.("ESS_WEB_ENABLED", to_string(mode != :mirror))
 
 public_s3_enabled? =
   parse_boolean.("ESS_PUBLIC_S3_ENABLED", if(mode == :cluster, do: "false", else: "true"))
@@ -91,7 +95,7 @@ node_role =
   end
 
 cluster_topology =
-  case System.get_env("ESS_CLUSTER_TOPOLOGY", if(mode == :cluster, do: "static", else: "none"))
+  case System.get_env("ESS_CLUSTER_TOPOLOGY", if(distributed?, do: "static", else: "none"))
        |> String.downcase() do
     "none" -> :none
     "static" -> :static
@@ -99,7 +103,7 @@ cluster_topology =
     value -> raise "ESS_CLUSTER_TOPOLOGY must be none, static, or dns, got: #{inspect(value)}"
   end
 
-node_id = System.get_env("ESS_NODE_ID", if(mode == :cluster, do: "", else: "default"))
+node_id = System.get_env("ESS_NODE_ID", if(distributed?, do: "", else: "default"))
 node_generation = parse_positive_integer.("ESS_NODE_GENERATION", "1")
 node_enabled? = parse_boolean.("ESS_NODE_ENABLED", "true")
 node_draining? = parse_boolean.("ESS_NODE_DRAINING", "false")
@@ -112,7 +116,7 @@ node_capacity =
   end
 
 cluster_name =
-  System.get_env("ESS_CLUSTER_NAME", if(mode == :cluster, do: "", else: "ex_storage_service"))
+  System.get_env("ESS_CLUSTER_NAME", if(distributed?, do: "", else: "ex_storage_service"))
 
 parse_cluster_members = fn value ->
   value
@@ -131,8 +135,8 @@ end
 cluster_members =
   case {mode, System.get_env("ESS_CLUSTER_MEMBERS")} do
     {:standalone, _value} -> []
-    {:cluster, nil} -> []
-    {:cluster, value} -> parse_cluster_members.(value)
+    {_, nil} -> []
+    {_, value} -> parse_cluster_members.(value)
   end
 
 cluster_seeds =
@@ -140,29 +144,29 @@ cluster_seeds =
     {:standalone, _topology, _value} ->
       []
 
-    {:cluster, :static, nil} ->
+    {_, :static, nil} ->
       cluster_members
       |> Enum.map(& &1.endpoint)
       |> Enum.reject(&(&1 == node()))
 
-    {:cluster, :static, value} ->
+    {_, :static, value} ->
       value
       |> String.split(",", trim: true)
       |> Enum.map(&String.to_atom/1)
 
-    {:cluster, :dns, nil} ->
+    {_, :dns, nil} ->
       []
 
-    {:cluster, :dns, value} ->
+    {_, :dns, value} ->
       String.split(value, ",", trim: true)
 
-    {:cluster, :none, _value} ->
+    {_, :none, _value} ->
       []
   end
 
 cluster_bootstrap? = parse_boolean.("ESS_CLUSTER_BOOTSTRAP", "false")
 
-internal_transport_enabled? = mode == :cluster and node_role == :data
+internal_transport_enabled? = distributed? and node_role == :data
 internal_bind = parse_ip_address.("ESS_INTERNAL_BIND", "127.0.0.1")
 internal_port = parse_port.("ESS_INTERNAL_PORT", "9100")
 internal_advertised_url = optional_env.("ESS_INTERNAL_ADVERTISED_URL")
@@ -227,23 +231,22 @@ instance_config = [
     repair:
       parse_boolean.(
         "ESS_REPAIR_ENABLED",
-        if(mode == :cluster and node_role == :data, do: "true", else: "false")
+        if(distributed? and node_role == :data, do: "true", else: "false")
       ),
     scrub:
       parse_boolean.(
         "ESS_SCRUB_ENABLED",
-        if(mode == :cluster and node_role == :data, do: "true", else: "false")
+        if(distributed? and node_role == :data, do: "true", else: "false")
       )
   },
   replication_factor:
-    parse_positive_integer.("ESS_REPLICATION_FACTOR", if(mode == :cluster, do: "2", else: "1")),
-  write_quorum:
-    parse_positive_integer.("ESS_WRITE_QUORUM", if(mode == :cluster, do: "2", else: "1")),
-  allow_degraded_writes: parse_boolean.("ESS_ALLOW_DEGRADED_WRITES", "false"),
+    parse_positive_integer.("ESS_REPLICATION_FACTOR", if(distributed?, do: "2", else: "1")),
+  write_quorum: parse_positive_integer.("ESS_WRITE_QUORUM", if(distributed?, do: "2", else: "1")),
+  allow_degraded_writes: parse_boolean.("ESS_ALLOW_DEGRADED_WRITES", mirror_default),
   replica_concurrency: parse_positive_integer.("ESS_REPLICA_CONCURRENCY", "4"),
   repair_concurrency: parse_positive_integer.("ESS_REPAIR_CONCURRENCY", "2"),
   orphan_grace_seconds: parse_positive_integer.("ESS_ORPHAN_GRACE_SECONDS", "86400"),
-  cluster_data_plane_enabled: parse_boolean.("ESS_CLUSTER_DATA_PLANE_ENABLED", "false"),
+  cluster_data_plane_enabled: parse_boolean.("ESS_CLUSTER_DATA_PLANE_ENABLED", mirror_default),
   public_s3_enabled: public_s3_enabled?,
   metadata_schema: metadata_schema
 ]
@@ -255,32 +258,67 @@ default_admin_hash = Base.encode16(:crypto.hash(:sha256, "admin"), case: :lower)
 # Concord 3 uses an explicit singleton Viewstamped Replication configuration
 # for standalone mode. A singleton can initialize empty storage and recover
 # durable storage with bootstrap disabled.
-concord_vsr =
-  case mode do
-    :standalone ->
-      [
-        group_id: :ex_storage_service_metadata,
-        replica_id: node(),
-        members: [%{id: node(), endpoint: node()}],
-        storage: :file,
-        command_version: concord_command_version,
-        bootstrap: false
-      ]
+mirror_path = Path.join(metadata_root, "mirror")
 
-    :cluster ->
-      [
-        group_id: cluster_name,
-        replica_id: node_id,
-        members: cluster_members,
-        transport: :distribution,
-        storage: :file,
-        storage_path: Path.join(metadata_root, "vsr"),
-        command_version: concord_command_version,
-        bootstrap: cluster_bootstrap?
-      ]
+if mode == :mirror do
+  if File.exists?(Path.join(metadata_root, "vsr")) do
+    raise "mirror mode requires a separate metadata root from an existing VSR store"
   end
 
-config :concord, data_dir: metadata_root, vsr: concord_vsr
+  unless Node.alive?() and Node.get_cookie() != :nocookie and length(cluster_members) == 2 and
+           Enum.count(cluster_members, &(&1.id == node_id and &1.endpoint == node())) == 1 and
+           length(Enum.uniq_by(cluster_members, & &1.id)) == 2 and
+           length(Enum.uniq_by(cluster_members, & &1.endpoint)) == 2 do
+    raise "mirror mode requires two distinct ordered ESS_CLUSTER_MEMBERS including this node"
+  end
+
+  if concord_command_version != 1, do: raise("mirror mode requires ESS_CONCORD_COMMAND_VERSION=1")
+  peer = Enum.find(cluster_members, &(&1.endpoint != node()))
+
+  config :concord,
+    data_dir: metadata_root,
+    mirror: [
+      group: {cluster_name, Enum.map(cluster_members, &{&1.id, &1.endpoint})},
+      peer: peer.endpoint,
+      primary: hd(cluster_members).endpoint,
+      path: mirror_path,
+      assume_single_writer: true,
+      command_version: concord_command_version,
+      bootstrap: cluster_bootstrap?,
+      replication_hook: ExStorageService.Cluster.MirrorBlobs
+    ]
+else
+  if File.exists?(mirror_path) do
+    raise "existing mirror metadata requires ESS_MODE=mirror"
+  end
+
+  concord_vsr =
+    case mode do
+      :standalone ->
+        [
+          group_id: :ex_storage_service_metadata,
+          replica_id: node(),
+          members: [%{id: node(), endpoint: node()}],
+          storage: :file,
+          command_version: concord_command_version,
+          bootstrap: false
+        ]
+
+      :cluster ->
+        [
+          group_id: cluster_name,
+          replica_id: node_id,
+          members: cluster_members,
+          transport: :distribution,
+          storage: :file,
+          storage_path: Path.join(metadata_root, "vsr"),
+          command_version: concord_command_version,
+          bootstrap: cluster_bootstrap?
+        ]
+    end
+
+  config :concord, data_dir: metadata_root, vsr: concord_vsr
+end
 
 config :ex_storage_service,
   auto_start: auto_start?,
@@ -333,6 +371,7 @@ config :ex_storage_service_web, enabled: web_enabled? and node_role == :data
 
 config :ex_storage_service_cluster,
   enabled: internal_transport_enabled?,
+  repair_corrupt_blob: mode == :mirror,
   bind: internal_bind,
   port: internal_port,
   advertised_url: internal_advertised_url,
@@ -346,10 +385,11 @@ config :ex_storage_service_cluster,
     tmp_dir: Path.join(tmp_root, "uploads"),
     managed_staging: [instance: instance, node_id: node_id]
   ],
-  max_blob_size: max_object_size
+  # The replicated body of a completed multipart upload can exceed the single PUT limit.
+  max_blob_size: if(mode == :mirror, do: 5 * 1024 * 1024 * 1024 * 1024, else: max_object_size)
 
 if config_env() == :prod do
-  if mode == :cluster and (is_nil(internal_secret) or byte_size(internal_secret) < 32) do
+  if distributed? and (is_nil(internal_secret) or byte_size(internal_secret) < 32) do
     raise """
     ESS_INTERNAL_SECRET must contain at least 32 bytes in production cluster mode.
 

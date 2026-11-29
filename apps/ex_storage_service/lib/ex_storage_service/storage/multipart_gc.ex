@@ -15,6 +15,7 @@ defmodule ExStorageService.Storage.MultipartGC do
 
   require Logger
 
+  alias ExStorageService.Cluster.MirrorMaintenance
   alias ExStorageService.Storage.Multipart
 
   def start_link(opts \\ []) do
@@ -44,6 +45,10 @@ defmodule ExStorageService.Storage.MultipartGC do
   # Public for testing
   @doc false
   def sweep(max_age_seconds) do
+    MirrorMaintenance.paired(fn -> sweep_paired(max_age_seconds) end)
+  end
+
+  defp sweep_paired(max_age_seconds) do
     case Multipart.list_active_uploads() do
       {:ok, uploads} ->
         now = DateTime.utc_now()

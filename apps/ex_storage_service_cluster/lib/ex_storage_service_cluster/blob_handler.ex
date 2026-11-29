@@ -4,7 +4,7 @@ defmodule ExStorageServiceCluster.BlobHandler do
   import Plug.Conn
 
   alias ExStorageService.BlobStore.LocalCAS
-  alias ExStorageService.Cluster.ReplicaAck
+  alias ExStorageService.Cluster.{MirrorMaintenance, ReplicaAck}
   alias ExStorageServiceCluster.InternalAuth
 
   @read_length 262_144
@@ -67,7 +67,7 @@ defmodule ExStorageServiceCluster.BlobHandler do
       with :ok <- LocalCAS.validate_hash(hash),
            {:ok, claims} <- authenticate(conn, hash, "-", opts),
            {:ok, fence} <- cleanup_fence(conn),
-           :ok <- authorize_cleanup(hash, fence, opts) do
+           :ok <- MirrorMaintenance.paired(fn -> authorize_cleanup(hash, fence, opts) end) do
         case blob_store(opts).delete(hash, blob_store_opts(opts)) do
           :ok ->
             conn
@@ -226,7 +226,7 @@ defmodule ExStorageServiceCluster.BlobHandler do
   end
 
   defp commit_blob(conn, staged, claims, opts) do
-    case blob_store(opts).commit(staged, blob_store_opts(opts)) do
+    case commit_received_blob(staged, opts) do
       {:ok, ready} ->
         ack = %ReplicaAck{
           node_id: Keyword.fetch!(opts, :node_id),
@@ -244,6 +244,22 @@ defmodule ExStorageServiceCluster.BlobHandler do
       {:error, reason} ->
         _ = blob_store(opts).discard(staged, blob_store_opts(opts))
         commit_error(conn, reason, claims.request_id)
+    end
+  end
+
+  defp commit_received_blob(staged, opts) do
+    store = blob_store(opts)
+    store_opts = blob_store_opts(opts)
+
+    case store.commit(staged, store_opts) do
+      {:error, reason} = error
+      when reason in [:checksum_mismatch, {:commit, :existing_blob_mismatch}] ->
+        if Keyword.get(opts, :repair_corrupt_blob, false),
+          do: store.commit_repair(staged, store_opts),
+          else: error
+
+      result ->
+        result
     end
   end
 

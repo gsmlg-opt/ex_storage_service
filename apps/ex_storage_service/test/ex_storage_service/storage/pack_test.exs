@@ -70,12 +70,14 @@ defmodule ExStorageService.Storage.PackTest do
     assert {:ok, ^d} = Pack.read(h)
   end
 
-  test "direct pack calls are disabled in cluster mode" do
+  test "direct pack calls are disabled in cluster and mirror mode" do
     data = "cluster-pack-disabled-#{System.unique_integer()}"
     hash = seed_loose_blob(data)
 
-    assert {:ok, %{packed: 0, pack_hash: nil, disabled: :cluster_mode}} =
-             Pack.pack_blobs([hash], mode: :cluster)
+    for mode <- [:cluster, :mirror] do
+      assert {:ok, %{packed: 0, pack_hash: nil, disabled: :cluster_mode}} =
+               Pack.pack_blobs([hash], mode: mode)
+    end
 
     assert File.exists?(CAS.blob_path(hash))
     assert {:ok, %{state: :active}} = Metadata.get_blob_meta(hash)
