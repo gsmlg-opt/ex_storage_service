@@ -73,7 +73,11 @@ defmodule ExStorageServiceCli.ExecutableSamePathsTest do
 
       File.write!(
         inetrc,
-        "{host,{127,0,0,1},[\"123456789012.control.invalid\",\"control.invalid\",\"sts.invalid\",\"data.invalid\"]}.\n{lookup,[file]}.\n"
+        """
+        {host,{127,0,0,1},["123456789012.control.invalid","control.invalid","sts.invalid","data.invalid"]}.
+        {hosts_file,""}.
+        {lookup,[file]}.
+        """
       )
 
       args =
@@ -153,7 +157,11 @@ defmodule ExStorageServiceCli.ExecutableSamePathsTest do
 
       File.write!(
         inetrc,
-        "{host,{127,0,0,1},[\"123456789012.control.invalid\",\"control.invalid\",\"sts.invalid\"]}.\n{lookup,[file]}.\n"
+        """
+        {host,{127,0,0,1},["123456789012.control.invalid","control.invalid","sts.invalid"]}.
+        {hosts_file,""}.
+        {lookup,[file]}.
+        """
       )
 
       args = [

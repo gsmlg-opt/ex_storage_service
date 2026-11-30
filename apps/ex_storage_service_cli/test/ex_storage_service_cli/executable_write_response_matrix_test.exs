@@ -78,7 +78,11 @@ defmodule ExStorageServiceCli.ExecutableWriteResponseMatrixTest do
 
       File.write!(
         inetrc,
-        "{host,{127,0,0,1},[\"fixture.loopback.invalid\"]}.\n{lookup,[file]}.\n"
+        """
+        {host,{127,0,0,1},["fixture.loopback.invalid"]}.
+        {hosts_file,""}.
+        {lookup,[file]}.
+        """
       )
 
       args =
