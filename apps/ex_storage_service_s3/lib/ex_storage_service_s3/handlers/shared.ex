@@ -260,6 +260,18 @@ defmodule ExStorageServiceS3.Handlers.Shared do
 
   defp integrity_error(:access_denied), do: {"AccessDenied", "Access Denied"}
 
+  defp integrity_error({:filesystem_namespace_conflicts, _diagnostics}),
+    do:
+      {"ConditionalRequestConflict", "The object conflicts with the bucket filesystem namespace."}
+
+  defp integrity_error(:filesystem_namespace_not_active),
+    do:
+      {"ConditionalRequestConflict",
+       "The bucket filesystem namespace requires operator validation."}
+
+  defp integrity_error(:filesystem_namespace_policy_invalid),
+    do: {"ServiceUnavailable", "The bucket filesystem namespace policy is unavailable."}
+
   defp integrity_error(:legacy_object_migration_required),
     do:
       {"InvalidRequest",

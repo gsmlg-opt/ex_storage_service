@@ -546,6 +546,13 @@ defmodule ExStorageService.Metadata.Migration do
       {:ok, nil} when attempts_left > 0 ->
         with {:ok, blob_state} <- prepare_blobs(plan.versions, opts),
              spec = transaction_spec(plan, blob_state),
+             {:ok, spec} <-
+               ExStorageService.Metadata.FilesystemNamespace.augment(
+                 backend(opts),
+                 plan.bucket,
+                 spec,
+                 opts
+               ),
              idempotency_key = migration_attempt_key(plan, spec),
              result <- backend(opts).transaction(spec, transaction_opts(opts, idempotency_key)) do
           handle_transaction_result(

@@ -572,14 +572,7 @@ defmodule ExStorageServiceS3.MultipartHandlers do
         |> xml_response(200, body, request_id)
 
       {:error, reason} ->
-        if reason in [
-             :precondition_failed,
-             :invalid_precondition,
-             :bad_digest,
-             :invalid_digest,
-             :unsupported_checksum,
-             :unsupported_checksum_type
-           ] and
+        if definitive_completion_failure?(reason) and
              Map.has_key?(prepared, :multipart_completion) do
           _ = Multipart.release_completion(bucket, upload_id, prepared)
         end
@@ -587,6 +580,20 @@ defmodule ExStorageServiceS3.MultipartHandlers do
         storage_error_response(conn, reason, conn.request_path, request_id)
     end
   end
+
+  defp definitive_completion_failure?({:filesystem_namespace_conflicts, _diagnostics}), do: true
+
+  defp definitive_completion_failure?(reason),
+    do:
+      reason in [
+        :precondition_failed,
+        :invalid_precondition,
+        :bad_digest,
+        :invalid_digest,
+        :unsupported_checksum,
+        :unsupported_checksum_type,
+        :filesystem_namespace_not_active
+      ]
 
   defp completion_checksum_xml(body, checksums) do
     String.replace(

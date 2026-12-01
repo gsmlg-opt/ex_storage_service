@@ -41,8 +41,12 @@ defmodule ExStorageService.Metadata.ListIndex do
   end
 
   @doc "Adds index changes to an uncommitted metadata specification."
-  def augment(backend, bucket, spec, opts \\ []),
-    do: augment_attempt(backend, bucket, spec, opts, 16, spec.compare)
+  def augment(backend, bucket, spec, opts \\ []) do
+    with {:ok, spec} <-
+           ExStorageService.Metadata.FilesystemNamespace.augment(backend, bucket, spec, opts) do
+      augment_attempt(backend, bucket, spec, opts, 16, spec.compare)
+    end
+  end
 
   @doc false
   def transaction(backend, bucket, spec, opts \\ []) do

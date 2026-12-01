@@ -123,10 +123,13 @@ defmodule ExStorageService.Metadata.LegacyObject do
         failure: []
       }
 
-      case backend.transaction(spec, Keyword.take(opts, [:timeout, :engine, :barrier])) do
-        {:ok, %{succeeded: true}} -> :ok
-        {:ok, %{succeeded: false}} -> {:error, :compare_retry_exhausted}
-        {:error, _} = error -> error
+      with {:ok, spec} <-
+             ExStorageService.Metadata.FilesystemNamespace.augment(backend, bucket, spec, opts) do
+        case backend.transaction(spec, Keyword.take(opts, [:timeout, :engine, :barrier])) do
+          {:ok, %{succeeded: true}} -> :ok
+          {:ok, %{succeeded: false}} -> {:error, :compare_retry_exhausted}
+          {:error, _} = error -> error
+        end
       end
     end
   end
