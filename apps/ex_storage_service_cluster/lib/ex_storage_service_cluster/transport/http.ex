@@ -23,6 +23,7 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
     started_at = System.monotonic_time()
     opts = upload_options(context, opts)
     path = blob_path(descriptor.hash)
+    path = if opts[:repair] == true, do: path <> "/repair", else: path
     request_id = Keyword.get_lazy(opts, :request_id, &request_id/0)
 
     with {:ok, body} <- source_enumerable(source),

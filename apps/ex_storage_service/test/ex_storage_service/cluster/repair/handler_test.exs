@@ -122,23 +122,35 @@ defmodule ExStorageService.Cluster.Repair.HandlerTest do
           {next, %{state | transfer_attempts: next}}
         end)
 
-      if attempt == 1 and Agent.get(opts[:engine], & &1.interrupt_first) do
-        {:error, :interrupted_copy}
-      else
-        with {:ok, body} <- collect(source),
-             true <- sha256(body) == descriptor.hash do
-          {:ok,
-           %ReplicaAck{
-             node_id: node.node_id,
-             node_generation: node.generation,
-             hash: descriptor.hash,
-             size: byte_size(body),
-             verified_at: 1,
-             fencing_or_request_id: opts[:request_id]
-           }}
-        else
-          _ -> {:error, :invalid_copy}
-        end
+      corrupt_target? =
+        Agent.get(opts[:engine], fn state ->
+          Enum.any?(state.locations, fn %{location: location} ->
+            location.node_id == node.node_id and location.state == :suspect
+          end)
+        end)
+
+      cond do
+        attempt == 1 and Agent.get(opts[:engine], & &1.interrupt_first) ->
+          {:error, :interrupted_copy}
+
+        corrupt_target? and opts[:repair] != true ->
+          {:error, :blob_conflict}
+
+        true ->
+          with {:ok, body} <- collect(source),
+               true <- sha256(body) == descriptor.hash do
+            {:ok,
+             %ReplicaAck{
+               node_id: node.node_id,
+               node_generation: node.generation,
+               hash: descriptor.hash,
+               size: byte_size(body),
+               verified_at: 1,
+               fencing_or_request_id: opts[:request_id]
+             }}
+          else
+            _ -> {:error, :invalid_copy}
+          end
       end
     end
 

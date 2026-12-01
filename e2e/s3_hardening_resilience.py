@@ -189,7 +189,7 @@ def run(action, path, state, s3s):
             repaired = control("repair-state", path, state)
             if repaired["ready"]:
                 break
-            assert time.monotonic() < deadline, "real CAS repair did not restore both replicas"
+            assert time.monotonic() < deadline, f"real CAS repair did not restore both replicas: {repaired}"
             time.sleep(0.25)
         for peer in s3s:
             assert_fixture(peer, state)

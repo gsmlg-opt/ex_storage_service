@@ -24,6 +24,11 @@ defmodule ExStorageServiceCluster.Router do
     BlobHandler.put(conn, sha256, router_options(conn))
   end
 
+  put "/internal/v1/blobs/:sha256/repair" do
+    opts = Keyword.put(router_options(conn), :repair_corrupt_blob, true)
+    BlobHandler.put(conn, sha256, opts)
+  end
+
   head "/internal/v1/blobs/:sha256" do
     BlobHandler.head(conn, sha256, router_options(conn))
   end

@@ -130,6 +130,7 @@ Cluster data nodes expose only these private endpoints:
 
 ```text
 PUT  /internal/v1/blobs/:sha256
+PUT  /internal/v1/blobs/:sha256/repair
 HEAD /internal/v1/blobs/:sha256
 GET  /internal/v1/blobs/:sha256
 DELETE /internal/v1/blobs/:sha256
@@ -142,6 +143,8 @@ constant-time signature comparison, and replay rejection within the skew
 window. Blob uploads and downloads stream with bounded memory; the receiver
 publishes a blob only after validating size and SHA-256, syncing it, and using
 the local CAS atomic rename. A repeated upload of identical content is safe.
+The signed repair path lets a maintenance worker replace a corrupt replica on a
+peer after verifying the incoming bytes against the requested hash and size.
 
 The excluded large-stream acceptance harness sends a synthetic 2 GiB body
 through the real Req/Bandit HTTP path and records the peak memory of both the

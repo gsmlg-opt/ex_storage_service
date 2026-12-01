@@ -233,7 +233,7 @@ defmodule ExStorageService.Cluster.Repair.Handler do
         target.node,
         source,
         blob_descriptor(descriptor),
-        transport_opts(opts, request_id: request_id(job, target.node.node_id))
+        transport_opts(opts, request_id: request_id(job, target.node.node_id), repair: true)
       )
     end
   end

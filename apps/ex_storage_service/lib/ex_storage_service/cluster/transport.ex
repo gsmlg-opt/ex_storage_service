@@ -5,6 +5,9 @@ defmodule ExStorageService.Cluster.Transport do
   Core code depends only on this behaviour. Concrete transports live outside
   the core application so their protocol dependencies do not leak into the
   storage domain.
+
+  An upload with `:repair` set to `true` may replace a corrupt representation
+  only after verifying the complete replacement's content hash and size.
   """
 
   alias ExStorageService.BlobStore.{Source, StagedBlob}

@@ -1,7 +1,7 @@
 defmodule ExStorageServiceCluster.Transport.HTTPTest do
   use ExUnit.Case, async: true
 
-  alias ExStorageService.BlobStore.Source
+  alias ExStorageService.BlobStore.{LocalCAS, Source}
   alias ExStorageService.Cluster.{BlobDescriptor, ReplicaAck}
   alias ExStorageService.{Context, InstanceConfig}
   alias ExStorageServiceCluster.{InternalAuth, Router}
@@ -221,6 +221,45 @@ defmodule ExStorageServiceCluster.Transport.HTTPTest do
 
     expected_range = binary_part(data, 7, 9)
     assert {:ok, ^expected_range} = collect(range_stream)
+  end
+
+  @tag :tmp_dir
+  test "an off-target repair can replace corrupt bytes through a separately signed path", %{
+    tmp_dir: tmp_dir
+  } do
+    %{url: url, port: port, context: context, router_opts: router_opts} =
+      start_transport(tmp_dir)
+
+    data = "healthy-replica"
+    size = byte_size(data)
+    hash = sha256(data)
+    descriptor = descriptor(hash, size)
+    source = Source.stream([data], size)
+    assert {:ok, %ReplicaAck{}} = HTTP.put_blob(context, url, source, descriptor)
+
+    file = LocalCAS.blob_path(hash, router_opts[:blob_store_opts])
+    corrupt = :binary.copy(<<0>>, size)
+    File.write!(file, corrupt)
+
+    assert {:error, :blob_conflict} = HTTP.put_blob(context, url, source, descriptor)
+    assert File.read!(file) == corrupt
+
+    path = "/internal/v1/blobs/#{hash}"
+    generic_signature = InternalAuth.sign(:put, hash, size, @secret, path: path)
+    headers = [{"content-length", Integer.to_string(size)} | generic_signature]
+    assert wire_request(port, "PUT", path <> "/repair", headers) =~ "HTTP/1.1 401"
+
+    assert {:error, :checksum_mismatch} =
+             HTTP.put_blob(context, url, Source.stream([corrupt], size), descriptor, repair: true)
+
+    assert File.read!(file) == corrupt
+
+    assert {:ok,
+            %ReplicaAck{node_id: "data-target", node_generation: 11, hash: ^hash, size: ^size}} =
+             HTTP.put_blob(context, url, source, descriptor, repair: true)
+
+    assert File.read!(file) == data
+    assert :ok = LocalCAS.verify(hash, router_opts[:blob_store_opts])
   end
 
   @tag :tmp_dir
