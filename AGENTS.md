@@ -244,6 +244,9 @@ enforces decoded object size.
   (command version 1), RF=2/W=2 while healthy and single-owner writes on failure.
   Fresh and cold-restarted pairs must handshake before a node can take over.
   Returning nodes verify the external CAS inventory before regaining eligibility.
+  Mirror members may opt into the admin portal with `ESS_WEB_ENABLED=true`.
+  Use matching admin credentials and session secrets. Route admin and S3
+  mutations to the same designated survivor during a partition.
   Keep the three-voter VSR behavior for `ESS_MODE=cluster`.
 - Cluster metadata variables are `ESS_NODE_ROLE`, `ESS_NODE_ID`,
   `ESS_NODE_GENERATION`, `ESS_NODE_ENABLED`, `ESS_NODE_DRAINING`,
@@ -375,6 +378,12 @@ enforces decoded object size.
   restoring the unsafe legacy multi-write sequence. Keep v1 reads, never
   migrate destructively at startup, and document that rollback after v2 writes
   requires a metadata restore for old binaries.
+- Dedicated hosted buckets can enable the durable
+  `ExStorageService.Metadata.FilesystemNamespace` policy. Keep its policy and
+  bucket revision comparisons in the transaction that publishes each new head.
+  Enforce the same checks on multipart completion and historical re-exposure.
+  Preserve pending fences, reserved directories and ordinary flat-key semantics
+  for buckets outside the policy.
 - Offline listing-index conversion classifies `cloud_backed: true` per immutable
   record. Verify selected current cloud bodies with authenticated HEAD plus a
   conditional bounded raw GET; verify selected cloud markers against upstream
@@ -455,7 +464,9 @@ enforces decoded object size.
   and all three Hex packages, then attaches CLI assets to the same GitHub release. Existing immutable
   Hex versions may be reused only after exact payload verification. Retain the
   historical `cli-v0.6.8` download links; never create new CLI-prefixed tags.
-  Automatic image builds use `edge`; only releases update version tags and `latest`.
+  Automatic image builds publish an amd64/arm64 index at `edge` and the source-SHA
+  tag. Releases verify native images and a mixed-architecture mirror before
+  publishing a version index and promoting `latest`.
   Require fresh standalone installation, escript assets, and real artifact execution
   before publishing. A workflow success alone is insufficient proof.
 

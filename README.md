@@ -370,6 +370,33 @@ Repository layout:
 | Config | Versioning, Lifecycle, Notification |
 | Access | SigV4 headers, presigned URLs, IAM authorization |
 
+### Filesystem namespaces for dedicated hosted buckets
+
+Ordinary S3 buckets accept flat keys such as `a` and `a/b`. For a bucket that
+must unpack onto a portable filesystem, use the release console to enable a
+durable policy by bucket name. Optional directories reserve their complete
+paths and ancestors even while empty.
+
+```elixir
+alias ExStorageService.Metadata.FilesystemNamespace
+FilesystemNamespace.enable("knowledge", directories: ["bundles/current"])
+FilesystemNamespace.status("knowledge")
+```
+
+Activation checks existing visible keys. If it reports conflicts, the policy
+stays pending and fences visible publications. Remove the conflicting objects
+or versions and call `enable/2` again. Reservations accumulate across calls
+and survive restarts and bucket recreation. The active policy rejects directory
+markers, file/directory collisions and incompatible spellings, including
+case-folded or Unicode-equivalent names. It covers PUT, destination COPY,
+multipart completion and restoring a historical head. After a rejected
+completion, resolve the conflict and retry with the existing upload ID and parts.
+
+Activation and each newly visible path read the bucket's heads in bounded
+pages and validate its visible inventory. Overwriting an already visible key
+uses a point read. Enabling cloud-cache on a protected bucket, or enabling the
+policy on a gateway bucket, returns `:filesystem_namespace_gateway_unsupported`.
+
 ### Admin Portal Pages
 
 - **Dashboard** - System overview and health
@@ -423,10 +450,10 @@ Repository layout:
 | `ESS_ORPHAN_GRACE_SECONDS` | `86400` | Minimum grace period before later GC may consider unreferenced pre-commit blobs |
 | `ESS_CLUSTER_DATA_PLANE_ENABLED` | `true` in mirror, otherwise `false` | Explicitly activate quorum blob writes on cluster data nodes |
 | `ESS_PUBLIC_S3_ENABLED` | `true` standalone/mirror, `false` cluster | Start public S3; cluster data nodes must enable the data plane first |
-| `ESS_WEB_ENABLED` | `false` in mirror, otherwise `true` | Start the Phoenix admin listener in standalone mode. Mirror and cluster require the listener disabled |
+| `ESS_WEB_ENABLED` | `false` in mirror, otherwise `true` | Start the Phoenix admin listener. Mirror supports explicit opt-in. Set to `false` for three-voter clusters |
 | `ESS_METADATA_SCHEMA` | `v2` | Metadata activation decision; `v1` permits compatibility reads but rejects object mutations |
 | `ESS_S3_PORT` | `9000` | S3 API port |
-| `ESS_S3_REGION` | `us-east-1` | Hosted bucket location and region response headers; preserves accepted SigV4 region scopes |
+| `ESS_S3_REGION` | `us-east-1` | Hosted bucket location and region response headers. Native `ess mb` accepts custom signing regions such as `cn-beijing-132` |
 | `ESS_ADMIN_PORT` | `4900` | Admin portal port |
 | `ESS_S3_AUTH_ENABLED` | `false` | Require SigV4 authentication and IAM authorization for S3 requests |
 | `ESS_ADMIN_USER` | `admin` | Root admin username |
@@ -474,12 +501,16 @@ trusted network. For this host-IP example, use `--network host` if running
 the image through Docker or Podman. Each host needs its own persistent
 `/data` volume. Use fresh metadata and blob roots on first startup.
 The first entry in the ordered member list is the initial owner.
-The admin web listener is disabled in mirror mode. Once both S3 endpoints
-are ready, use the release console (`bin/ess remote`) on either host to
-provision credentials through `ExStorageService.IAM.User.create_user/1`,
-`Policy.create_policy/2`, `Policy.attach_policy/2` and
-`AccessKey.create_access_key/1` in the same IAM namespace. The credentials
-and policies apply at both addresses.
+To enable the admin portal on either or both members, set `ESS_WEB_ENABLED=true`
+and configure `ESS_ADMIN_PASSWORD_HASH`, `SECRET_KEY_BASE` and `PHX_HOST`
+(the public admin hostname). Use matching credentials and session secrets on
+both members. The admin listener defaults to port 4900 (`ESS_ADMIN_PORT`).
+A reverse proxy can send sessions to either healthy member while paired.
+Bucket and IAM changes use the same Concord metadata on both. Forward
+WebSocket upgrades and use the S3 readiness endpoint to select a healthy
+backend. During a partition, send all admin and S3 traffic to the same
+designated writer and fence the other member. Without the portal, operators
+can provision IAM through `bin/ess remote` on either paired member.
 
 Start both hosts once with bootstrap enabled, then set
 `ESS_CLUSTER_BOOTSTRAP=false` for subsequent starts. Monitor
@@ -950,7 +981,7 @@ GitHub Actions workflows include:
 - **S3 Hardening** (`s3-hardening.yml`) - daily-use standalone checks by default; extended acceptance requires explicit manual selection
 - **Test** (`test.yml`) - complete fast core, S3, transport and web correctness suites, retained CLI contracts and harness checks
 - **CLI Compatibility** (`cli-compatibility.yml`) - verify a Linux package installation by default; manual `extended: true` retains full suites, resource/provider checks and the platform matrix
-- **Build** (`build.yml`) - build the development image with `edge` and source-SHA tags
+- **Build** (`build.yml`) - build Linux amd64 and arm64 images and publish a shared index with `edge` and source-SHA tags
 - **Release** (`release.yml`) - the sole manual release entry, publishing all components with one version and canonical `v<version>` tag
 - **E2E Test** (`e2e-test.yml`) - manually run the standalone signed-S3/admin exercise and restart persistence check
 - **Cluster Integration** (`cluster-e2e.yml`) - manually run the retained three-voter and active-active failure/restart checks
