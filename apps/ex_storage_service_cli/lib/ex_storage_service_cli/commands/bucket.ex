@@ -30,6 +30,9 @@ defmodule ExStorageServiceCli.Commands.Bucket do
                 Output.success("Bucket '#{bucket}' created")
               end
 
+            {:error, %ExStorageServiceSdk.Error{category: :syntax}} = error ->
+              error
+
             {:error, reason} ->
               Output.error("Failed to create bucket '#{bucket}': #{Output.format_error(reason)}")
               Failure.reported()

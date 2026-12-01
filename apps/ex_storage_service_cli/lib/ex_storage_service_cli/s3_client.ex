@@ -74,8 +74,6 @@ defmodule ExStorageServiceCli.S3Client do
   Create a bucket.
   """
   def create_bucket(client, bucket) do
-    url = "#{client.endpoint}/#{Encoding.encode(bucket)}"
-
     input =
       if client.region == "us-east-1",
         do: %{"Bucket" => bucket},
@@ -84,17 +82,16 @@ defmodule ExStorageServiceCli.S3Client do
           "CreateBucketConfiguration" => %{"LocationConstraint" => client.region}
         }
 
-    {:ok, request} = Encoder.encode("CreateBucket", input)
-
-    case signed_request(client, "PUT", url, request.body || "", request.headers) do
-      {:ok, %{status: status}} when status in [200, 204] ->
-        :ok
-
-      {:ok, resp} ->
-        {:error, parse_error(resp)}
-
-      {:error, reason} ->
-        {:error, reason}
+    with {:ok, request} <- Encoder.encode("CreateBucket", input, frontend: :native),
+         {:ok, resp} <-
+           signed_request(
+             client,
+             "PUT",
+             client.endpoint <> request.path,
+             request.body || "",
+             request.headers
+           ) do
+      if resp.status in [200, 204], do: :ok, else: {:error, parse_error(resp)}
     end
   end
 

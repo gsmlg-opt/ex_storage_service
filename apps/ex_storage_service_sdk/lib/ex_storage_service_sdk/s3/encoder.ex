@@ -6,7 +6,7 @@ defmodule ExStorageServiceSdk.S3.Encoder do
   @doc "allow_streaming is reserved for dedicated handlers replacing a validated binary placeholder with an owned stream."
   def encode(operation_name, input, opts \\ []) do
     with {:ok, operation} <- OperationCatalog.operation(operation_name),
-         {:ok, input} <- Input.validate(operation_name, input) do
+         {:ok, input} <- Input.validate(operation_name, input, opts[:frontend]) do
       shape = OperationCatalog.shape(operation["input"]["shape"])
       members = shape["members"] || %{}
 

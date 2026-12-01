@@ -65,7 +65,10 @@ defmodule ExStorageServiceSdk.S3.Client do
          {:ok, context} <- Config.refresh(context),
          {:ok, input} <- RequestChecksum.input(context, operation, input),
          {:ok, request} <-
-           Encoder.encode(operation, input, allow_streaming: opts[:allow_streaming] || false),
+           Encoder.encode(operation, input,
+             allow_streaming: opts[:allow_streaming] || false,
+             frontend: context.frontend
+           ),
          {:ok, url, endpoint} <- Endpoint.resolve(context, request, input, opts),
          {:ok, context, opts} <- authentication(context, endpoint, input, opts),
          request = %{request | headers: request.headers ++ endpoint.headers},

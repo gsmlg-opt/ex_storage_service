@@ -35,6 +35,62 @@ defmodule ExStorageServiceCli.CLI.NativeBucketAliasesTest do
     assert version.body =~ "<Status>Enabled</Status>"
   end
 
+  test "native mb signs plain and flagged requests for the configured custom region", %{
+    tmp_dir: root
+  } do
+    region = "cn-beijing-132"
+
+    for flags <- [[], ["--ignore-existing"]] do
+      {endpoint, _} = WireServer.fixture([{200, [], ""}])
+
+      capture_io(fn ->
+        assert :ok =
+                 Runner.run(
+                   [
+                     "mb",
+                     "workspace",
+                     "--endpoint",
+                     endpoint,
+                     "--config-dir",
+                     root,
+                     "--access-key",
+                     "fixture",
+                     "--secret-key",
+                     "fixture-secret",
+                     "--region",
+                     region
+                   ] ++ flags
+                 )
+      end)
+
+      assert_receive {:wire_request, %{method: "PUT", target: "/workspace"} = request}
+      assert request.headers["authorization"] =~ "/#{region}/s3/aws4_request"
+      assert request.body =~ "<LocationConstraint>#{region}</LocationConstraint>"
+    end
+  end
+
+  test "native mb returns the specific validation failure before sending a request", %{
+    tmp_dir: root
+  } do
+    {endpoint, _} = WireServer.fixture([])
+
+    assert {:error, %Error{category: :syntax, code: :invalid_parameter, message: message}} =
+             Runner.run([
+               "mb",
+               "workspace",
+               "--endpoint",
+               endpoint,
+               "--config-dir",
+               root,
+               "--no-sign-request",
+               "--region",
+               "bad/region"
+             ])
+
+    assert message =~ "CreateBucketConfiguration.LocationConstraint"
+    refute_received {:wire_request, _}
+  end
+
   test "unflagged native and AWS bucket creation retain their single-request contract" do
     for frontend <- [:native, :s3] do
       {endpoint, _} = WireServer.fixture([{200, [], ""}])

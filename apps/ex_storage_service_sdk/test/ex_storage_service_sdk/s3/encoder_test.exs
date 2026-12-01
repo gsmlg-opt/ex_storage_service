@@ -23,6 +23,25 @@ defmodule ExStorageServiceSdk.S3.EncoderTest do
            ]
   end
 
+  test "the AWS model stays strict and the native region extension preserves sibling validation" do
+    input = %{
+      "Bucket" => "workspace",
+      "CreateBucketConfiguration" => %{"LocationConstraint" => "cn-beijing-132"}
+    }
+
+    assert {:error, %Error{code: :invalid_parameter, message: message}} =
+             Encoder.encode("CreateBucket", input)
+
+    assert message =~ "LocationConstraint"
+
+    invalid = put_in(input, ["CreateBucketConfiguration", "Location"], %{"Type" => "unknown"})
+
+    assert {:error, %Error{code: :invalid_parameter, message: message}} =
+             Encoder.encode("CreateBucket", invalid, frontend: :native)
+
+    assert message =~ "Location.Type"
+  end
+
   test "nonflattened and flattened lists obey the locked XML model" do
     assert {:ok, %Request{body: body, query: [{"tagging", ""}]}} =
              Encoder.encode("PutBucketTagging", %{

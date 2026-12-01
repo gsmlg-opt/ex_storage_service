@@ -3,9 +3,10 @@ defmodule ExStorageServiceSdk.S3.Input do
   alias ExStorageServiceSdk.Error
   alias ExStorageServiceSdk.S3.OperationCatalog
 
-  def validate(operation_name, input) do
+  def validate(operation_name, input, frontend \\ :aws) do
     with {:ok, operation} <- OperationCatalog.operation(operation_name),
-         :ok <- validate_shape(OperationCatalog.shape(operation["input"]["shape"]), input, [], 0) do
+         shapes = input_shapes(operation["name"], input, frontend),
+         :ok <- validate_shape(shapes[operation["input"]["shape"]], input, [], shapes) do
       {:ok, input}
     else
       {:invalid, path, reason} ->
@@ -20,21 +21,40 @@ defmodule ExStorageServiceSdk.S3.Input do
     end
   end
 
-  defp validate_shape(_shape, _value, path, depth) when depth > 64,
+  # Native S3-compatible endpoints can define their own signing region. Extend
+  # only this operation's location enum, keeping every other model check.
+  defp input_shapes(
+         "CreateBucket",
+         %{"CreateBucketConfiguration" => %{"LocationConstraint" => region}},
+         :native
+       )
+       when is_binary(region) do
+    shapes = OperationCatalog.shapes()
+
+    if Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9-]*\z/, region) do
+      update_in(shapes, ["BucketLocationConstraint", "enum"], &[region | &1])
+    else
+      shapes
+    end
+  end
+
+  defp input_shapes(_operation, _input, _frontend), do: OperationCatalog.shapes()
+
+  defp validate_shape(_shape, _value, path, _shapes) when length(path) > 64,
     do: invalid(path, "nesting limit exceeded")
 
-  defp validate_shape(nil, value, path, _depth),
+  defp validate_shape(nil, value, path, _shapes),
     do: if(value == %{}, do: :ok, else: invalid(path, "operation takes no parameters"))
 
-  defp validate_shape(shape, value, path, depth) do
-    with :ok <- type(shape, value, path, depth),
+  defp validate_shape(shape, value, path, shapes) do
+    with :ok <- type(shape, value, path, shapes),
          :ok <- enum(shape, value, path),
          :ok <- bounds(shape, value, path) do
       :ok
     end
   end
 
-  defp type(%{"type" => "structure"} = shape, value, path, depth)
+  defp type(%{"type" => "structure"} = shape, value, path, shapes)
        when is_map(value) and not is_struct(value) do
     members = shape["members"] || %{}
     unknown = Map.keys(value) -- Map.keys(members)
@@ -50,76 +70,76 @@ defmodule ExStorageServiceSdk.S3.Input do
       true ->
         each(Enum.sort(value), fn {name, item} ->
           validate_shape(
-            OperationCatalog.shape(members[name]["shape"]),
+            shapes[members[name]["shape"]],
             item,
             path ++ [name],
-            depth + 1
+            shapes
           )
         end)
     end
   end
 
-  defp type(%{"type" => "list", "member" => member}, value, path, depth) when is_list(value),
+  defp type(%{"type" => "list", "member" => member}, value, path, shapes) when is_list(value),
     do:
       each(Enum.with_index(value), fn {item, index} ->
         validate_shape(
-          OperationCatalog.shape(member["shape"]),
+          shapes[member["shape"]],
           item,
           path ++ [Integer.to_string(index)],
-          depth + 1
+          shapes
         )
       end)
 
-  defp type(%{"type" => "map", "key" => key, "value" => member}, value, path, depth)
+  defp type(%{"type" => "map", "key" => key, "value" => member}, value, path, shapes)
        when is_map(value) and not is_struct(value),
        do:
          each(Enum.sort(value), fn {name, item} ->
            with :ok <-
                   validate_shape(
-                    OperationCatalog.shape(key["shape"]),
+                    shapes[key["shape"]],
                     name,
                     path ++ ["[key]"],
-                    depth + 1
+                    shapes
                   ),
                 :ok <-
                   validate_shape(
-                    OperationCatalog.shape(member["shape"]),
+                    shapes[member["shape"]],
                     item,
                     path ++ ["[value]"],
-                    depth + 1
+                    shapes
                   ),
                 do: :ok
          end)
 
-  defp type(%{"type" => kind}, value, _path, _depth)
+  defp type(%{"type" => kind}, value, _path, _shapes)
        when kind in ["string", "blob"] and is_binary(value),
        do: :ok
 
-  defp type(%{"type" => "boolean"}, value, _path, _depth) when is_boolean(value), do: :ok
+  defp type(%{"type" => "boolean"}, value, _path, _shapes) when is_boolean(value), do: :ok
 
-  defp type(%{"type" => "integer"}, value, _path, _depth)
+  defp type(%{"type" => "integer"}, value, _path, _shapes)
        when is_integer(value) and value in -2_147_483_648..2_147_483_647,
        do: :ok
 
-  defp type(%{"type" => "long"}, value, _path, _depth)
+  defp type(%{"type" => "long"}, value, _path, _shapes)
        when is_integer(value) and value in -9_223_372_036_854_775_808..9_223_372_036_854_775_807,
        do: :ok
 
-  defp type(%{"type" => kind}, value, _path, _depth)
+  defp type(%{"type" => kind}, value, _path, _shapes)
        when kind in ["float", "double"] and is_number(value),
        do: :ok
 
-  defp type(%{"type" => "timestamp"}, %DateTime{}, _path, _depth), do: :ok
-  defp type(%{"type" => "timestamp"}, value, _path, _depth) when is_number(value), do: :ok
+  defp type(%{"type" => "timestamp"}, %DateTime{}, _path, _shapes), do: :ok
+  defp type(%{"type" => "timestamp"}, value, _path, _shapes) when is_number(value), do: :ok
 
-  defp type(%{"type" => "timestamp"}, value, path, _depth) when is_binary(value) do
+  defp type(%{"type" => "timestamp"}, value, path, _shapes) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, _, _} -> :ok
       _ -> invalid(path, "expected an ISO 8601 timestamp or Unix seconds")
     end
   end
 
-  defp type(%{"type" => kind}, _value, path, _depth), do: invalid(path, "expected #{kind}")
+  defp type(%{"type" => kind}, _value, path, _shapes), do: invalid(path, "expected #{kind}")
 
   defp enum(%{"enum" => values}, value, path),
     do: if(value in values, do: :ok, else: invalid(path, "value is outside the modeled enum"))
