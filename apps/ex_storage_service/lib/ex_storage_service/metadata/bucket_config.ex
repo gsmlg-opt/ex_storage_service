@@ -6,7 +6,7 @@ defmodule ExStorageService.Metadata.BucketConfig do
   changes touch the bucket revision in the same transaction, serializing them
   with deletion without recreating orphan configuration after deletion.
   """
-  alias ExStorageService.Metadata.BucketLifecycle
+  alias ExStorageService.Metadata.{BucketLifecycle, FilesystemNamespace}
   alias ExStorageService.Metadata.Backend.Concord, as: Backend
 
   def put(bucket, prefix, value, opts \\ []),
@@ -33,7 +33,8 @@ defmodule ExStorageService.Metadata.BucketConfig do
   defp commit(_backend, _bucket, _operation, _opts, 0), do: {:error, :compare_retry_exhausted}
 
   defp commit(backend, bucket, operation, opts, attempts) do
-    with {:ok, guard} <- BucketLifecycle.guard(backend, bucket, opts) do
+    with {:ok, guard} <- BucketLifecycle.guard(backend, bucket, opts),
+         :ok <- check_namespace(backend, bucket, operation, opts) do
       spec = %{compare: guard.compare, success: guard.success ++ [operation], failure: []}
 
       case backend.transaction(spec, []) do
@@ -43,4 +44,11 @@ defmodule ExStorageService.Metadata.BucketConfig do
       end
     end
   end
+
+  # Policy activation touches the bucket revision checked by the guard. Read
+  # policy after the guard so an intervening activation invalidates the write.
+  defp check_namespace(backend, bucket, {:put, "cloud_cache:" <> bucket, config, _}, opts),
+    do: FilesystemNamespace.guard_gateway_config(backend, bucket, config, opts)
+
+  defp check_namespace(_backend, _bucket, _operation, _opts), do: :ok
 end

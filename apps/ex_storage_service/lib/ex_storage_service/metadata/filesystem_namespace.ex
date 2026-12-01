@@ -5,7 +5,8 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
   `enable/2` fences publication before validating populated storage. Conflicts
   leave the policy pending so operators can delete individual conflicting
   versions and retry activation. Policies survive bucket deletion and recreation.
-  Ordinary buckets retain flat S3 keys. Trailing-slash objects are unsupported.
+  Ordinary buckets retain flat S3 keys. Enabled buckets reject trailing-slash objects.
+  The policy requires a hosted bucket, where ESS owns all namespace mutations.
 
   Optional `directories: ["knowledge", "outer/inner"]` reserves directory
   roots even while empty, including their ancestors. Reservations are a durable
@@ -16,16 +17,18 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
   the same transaction. Namespace reads are linearizable and bracketed by the
   bucket revision. A failed transaction must rebuild the namespace validation.
 
-  Activation and visible head publication scan the bucket's current heads and
-  sort visible paths, costing O(H + F log F) work and O(H + F) memory for H head
-  records and F visible files. This opt-in policy targets bounded dedicated
-  filesystem buckets. Flat S3 buckets only read and compare the policy key.
+  Activation and publication of a newly visible path use ordered, bounded
+  head pages and sort the bucket's visible paths. This costs O(H + F log F)
+  bucket-local work and O(F) memory for H head records and F visible files.
+  Overwrites of existing visible paths read just the policy and existing head.
+  Flat S3 buckets only read and compare the policy key.
   """
 
   alias ExStorageService.Metadata.{BucketLifecycle, Keys, ListIndex}
   alias ExStorageService.Metadata.Backend.Concord, as: Backend
 
   @attempts 16
+  @head_page_size 100
   @incompatible ~r/[\x00-\x1f\x7f<>:"|?*]/
   @device_name ~r/\A(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|\z)/iu
 
@@ -58,6 +61,19 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
   def validate(bucket, opts \\ []), do: inspect_namespace(bucket, opts, @attempts)
 
   @doc false
+  def guard_gateway_config(backend, bucket, config, opts) do
+    if gateway_enabled?(config) do
+      case status(bucket, Keyword.put(opts, :backend, backend)) do
+        {:ok, :disabled} -> :ok
+        {:ok, _policy} -> {:error, :filesystem_namespace_gateway_unsupported}
+        error -> error
+      end
+    else
+      :ok
+    end
+  end
+
+  @doc false
   def augment(backend, bucket, spec, opts) do
     changes = head_changes(bucket, spec.success)
 
@@ -77,27 +93,44 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
   defp protect(bucket, opts, attempts) do
     backend = backend(opts)
     key = policy_key(bucket)
+    bucket_key = "bucket:#{bucket}"
 
-    with {:ok, record} <- backend.get(key, reads(opts)) do
-      with {:ok, value} <- protected_policy(record, Keyword.get(opts, :directories, [])) do
-        if record == nil or record.value != value do
-          spec = %{
-            compare: [comparison(key, record)],
-            success: [{:put, key, value, %{}}],
-            failure: []
-          }
+    with {:ok, record} <- backend.get(key, reads(opts)),
+         {:ok, current_bucket} <- backend.get(bucket_key, reads(opts)),
+         {:ok, gateway} <- backend.get("cloud_cache:#{bucket}", reads(opts)),
+         :ok <- require_hosted(gateway),
+         {:ok, value} <- protected_policy(record, Keyword.get(opts, :directories, [])) do
+      if record == nil or record.value != value do
+        # Gateway configuration also compares and touches the bucket revision.
+        # A concurrent config change or bucket creation invalidates this plan.
+        spec = %{
+          compare: [comparison(key, record), comparison(bucket_key, current_bucket)],
+          success: [{:put, key, value, %{}}] ++ bucket_touch(bucket, current_bucket),
+          failure: []
+        }
 
-          case backend.transaction(spec, transaction_opts(opts)) do
-            {:ok, %{succeeded: true}} -> :ok
-            {:ok, %{succeeded: false}} -> protect(bucket, opts, attempts - 1)
-            error -> error
-          end
-        else
-          :ok
+        case backend.transaction(spec, transaction_opts(opts)) do
+          {:ok, %{succeeded: true}} -> :ok
+          {:ok, %{succeeded: false}} -> protect(bucket, opts, attempts - 1)
+          error -> error
         end
+      else
+        :ok
       end
     end
   end
+
+  defp require_hosted(%{value: config}) do
+    if gateway_enabled?(config),
+      do: {:error, :filesystem_namespace_gateway_unsupported},
+      else: :ok
+  end
+
+  defp require_hosted(_gateway), do: :ok
+
+  defp gateway_enabled?(%{enabled: true}), do: true
+  defp gateway_enabled?(%{"enabled" => true}), do: true
+  defp gateway_enabled?(_config), do: false
 
   defp protected_policy(nil, directories),
     do:
@@ -178,33 +211,77 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
   defp validate_publication(_backend, _bucket, spec, nil, _changes, _opts), do: {:ok, spec}
 
   defp validate_publication(backend, bucket, spec, policy, changes, opts) do
-    if Enum.any?(changes, fn {_key, head} -> visible?(head) end) do
-      with {:ok, guard} <- BucketLifecycle.guard(backend, bucket, opts),
-           {:ok, observed} <- snapshot(backend, bucket, opts),
-           paths = Enum.reduce(changes, observed.paths, &apply_head/2),
-           result = check_paths(paths, Map.get(policy.value, :directories, [])),
-           :ok <- unchanged_bucket(backend, bucket, observed.bucket, opts),
-           :ok <- result do
-        {:ok,
-         %{
-           spec
-           | compare:
-               guard.compare ++ [comparison("bucket:#{bucket}", observed.bucket) | spec.compare],
-             success: guard.success ++ spec.success
-         }}
-      end
-    else
-      {:ok, spec}
+    visible = for {key, head} <- changes, visible?(head), do: key
+
+    case existing_visible(backend, bucket, visible, opts, []) do
+      {:ok, comparisons} ->
+        {:ok, %{spec | compare: Enum.uniq(comparisons ++ spec.compare)}}
+
+      :new_path ->
+        validate_new_paths(backend, bucket, spec, policy, changes, opts)
+
+      error ->
+        error
+    end
+  end
+
+  defp existing_visible(_backend, _bucket, [], _opts, compare), do: {:ok, compare}
+
+  defp existing_visible(backend, bucket, [key | remaining], opts, compare) do
+    head_key = Keys.object_head(bucket, key)
+
+    case backend.get(head_key, reads(opts)) do
+      {:ok, %{value: head} = record} ->
+        if visible?(head),
+          do:
+            existing_visible(backend, bucket, remaining, opts, [
+              comparison(head_key, record) | compare
+            ]),
+          else: :new_path
+
+      {:ok, nil} ->
+        :new_path
+
+      error ->
+        error
+    end
+  end
+
+  defp validate_new_paths(backend, bucket, spec, policy, changes, opts) do
+    with {:ok, guard} <- BucketLifecycle.guard(backend, bucket, opts),
+         {:ok, observed} <- snapshot(backend, bucket, opts),
+         paths = Enum.reduce(changes, observed.paths, &apply_head/2),
+         result = check_paths(paths, Map.get(policy.value, :directories, [])),
+         :ok <- unchanged_bucket(backend, bucket, observed.bucket, opts),
+         :ok <- result do
+      comparisons =
+        guard.compare ++ [comparison("bucket:#{bucket}", observed.bucket) | spec.compare]
+
+      {:ok,
+       %{
+         spec
+         | compare: Enum.uniq(comparisons),
+           success: Enum.reject(guard.success, &(&1 in spec.success)) ++ spec.success
+       }}
     end
   end
 
   defp policy_allows(nil, _changes), do: :ok
-  defp policy_allows(%{value: %{schema: 1, scope: :bucket, state: :active}}, _changes), do: :ok
 
-  defp policy_allows(%{value: %{schema: 1, scope: :bucket, state: :pending}}, changes) do
-    if Enum.any?(changes, fn {_key, head} -> visible?(head) end),
-      do: {:error, :filesystem_namespace_not_active},
-      else: :ok
+  defp policy_allows(%{value: %{schema: 1, scope: :bucket, state: state}}, changes)
+       when state in [:pending, :active] do
+    cond do
+      # A gateway request prepared before config was disabled can still try
+      # to publish its local head. The hosted policy also fences that request.
+      Enum.any?(changes, fn {_key, head} -> match?(%{gateway_operation_id: _}, head) end) ->
+        {:error, :filesystem_namespace_gateway_unsupported}
+
+      state == :pending and Enum.any?(changes, fn {_key, head} -> visible?(head) end) ->
+        {:error, :filesystem_namespace_not_active}
+
+      true ->
+        :ok
+    end
   end
 
   defp policy_allows(_policy, _changes), do: {:error, :filesystem_namespace_policy_invalid}
@@ -223,28 +300,30 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
                    BucketLifecycle.generation(value),
                    opts
                  ),
-               {:ok, heads} <- backend.prefix_scan(head_prefix(bucket), reads(opts)),
-               {:ok, paths} <- current_paths(bucket, heads) do
+               {:ok, paths} <- current_paths(backend, bucket, head_prefix(bucket), nil, %{}, opts) do
             {:ok, %{bucket: record, paths: paths}}
           end
       end
     end
   end
 
-  defp current_paths(bucket, heads) do
-    Enum.reduce_while(heads, {:ok, %{}}, fn {record_key, head}, {:ok, paths} ->
-      encoded = String.replace_prefix(record_key, head_prefix(bucket), "")
+  defp current_paths(backend, bucket, prefix, cursor, paths, opts) do
+    with {:ok, page} <- backend.list_page(prefix, cursor, @head_page_size, reads(opts)),
+         {:ok, paths} <- collect_paths(page.entries, bucket, prefix, paths) do
+      case page.next_cursor do
+        nil -> {:ok, paths}
+        cursor -> current_paths(backend, bucket, prefix, cursor, paths, opts)
+      end
+    end
+  end
 
-      case Keys.decode_component(encoded) do
-        {:ok, key} ->
-          if Map.get(head, :bucket) == bucket and Map.get(head, :key) == key do
-            {:cont, {:ok, apply_head({key, head}, paths)}}
-          else
-            {:halt, {:error, :invalid_object_metadata}}
-          end
-
-        :error ->
-          {:halt, {:error, :invalid_object_metadata}}
+  defp collect_paths(heads, bucket, prefix, paths) do
+    Enum.reduce_while(heads, {:ok, paths}, fn entry, {:ok, paths} ->
+      with %{key: record_key, value: %{bucket: ^bucket, key: key} = head} <- entry,
+           {:ok, ^key} <- Keys.decode_component(String.replace_prefix(record_key, prefix, "")) do
+        {:cont, {:ok, apply_head({key, head}, paths)}}
+      else
+        _ -> {:halt, {:error, :invalid_object_metadata}}
       end
     end)
   end

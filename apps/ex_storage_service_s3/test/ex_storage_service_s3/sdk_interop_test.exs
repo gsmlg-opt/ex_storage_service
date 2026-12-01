@@ -7,7 +7,10 @@ defmodule ExStorageServiceS3.SdkInteropTest do
 
   alias ExStorageService.IAM.{AccessKey, Policy, User}
   alias ExStorageService.{Metadata, ObjectService}
+  alias ExStorageService.Metadata.FilesystemNamespace
+  alias ExStorageService.Storage.Multipart
   alias ExStorageService.Storage.Versioning
+  alias ExStorageServiceSdk, as: S3
   alias ExStorageServiceSdk.Error
 
   @endpoint "http://localhost:#{Application.compile_env(:ex_storage_service, :s3_port, 9001)}"
@@ -108,6 +111,56 @@ defmodule ExStorageServiceS3.SdkInteropTest do
 
     assert {:error, %Error{category: :service, http_status: 404}} =
              ExStorageServiceSdk.head_object(s3, bucket, "missing")
+  end
+
+  test "signed PUT, COPY and multipart share the hosted filesystem namespace", %{
+    s3: s3,
+    bucket: bucket
+  } do
+    assert :ok = FilesystemNamespace.enable(bucket, directories: ["docs"])
+    assert {:ok, _} = S3.put_object(s3, bucket, "docs/report", "original")
+    assert {:ok, %{metadata: %{size: 8}}} = ObjectService.head(bucket, "docs/report")
+
+    for key <- ["docs", "docs/report/subfile", "DOCS/other", "docs/marker/"] do
+      assert {:error, %Error{http_status: 409, code: "ConditionalRequestConflict"}} =
+               S3.put_object(s3, bucket, key, "")
+    end
+
+    assert {:error, %Error{http_status: 409, code: "ConditionalRequestConflict"}} =
+             S3.copy_object(s3, bucket, "docs/report/copy", %{
+               "CopySource" => %{"Bucket" => bucket, "Key" => "docs/report"}
+             })
+
+    key = "docs/report/part"
+    assert {:ok, %{"UploadId" => upload}} = S3.create_multipart_upload(s3, bucket, key)
+    assert {:ok, %{etag: etag}} = S3.upload_part(s3, bucket, key, upload, 1, "part")
+
+    assert {:error, %Error{http_status: 409, code: "ConditionalRequestConflict"}} =
+             S3.complete_multipart_upload(s3, bucket, key, upload, [{1, etag}])
+
+    assert {:ok, %{status: :initiated}} = Multipart.get_upload(bucket, upload)
+    assert {:error, %Error{http_status: 404}} = S3.head_object(s3, bucket, key)
+    assert {:ok, _} = S3.delete_object(s3, bucket, "docs/report")
+    assert {:ok, _} = S3.complete_multipart_upload(s3, bucket, key, upload, [{1, etag}])
+    assert {:ok, %{body: "part"}} = S3.get_object(s3, bucket, key)
+    assert :ok = FilesystemNamespace.validate(bucket)
+  end
+
+  test "signed version deletion cannot re-expose a conflicting path", %{s3: s3, bucket: bucket} do
+    assert :ok = FilesystemNamespace.enable(bucket)
+    assert :ok = Versioning.set_versioning(bucket, :enabled)
+    assert {:ok, _} = S3.put_object(s3, bucket, "a", "before")
+    assert {:ok, %{headers: headers}} = S3.delete_object(s3, bucket, "a")
+    assert {"x-amz-version-id", marker} = List.keyfind(headers, "x-amz-version-id", 0)
+    assert {:ok, _} = S3.put_object(s3, bucket, "a/b", "after")
+
+    assert {:error, %Error{http_status: 409, code: "ConditionalRequestConflict"}} =
+             S3.delete_object(s3, bucket, "a", %{"VersionId" => marker})
+
+    assert {:error, %Error{http_status: 404}} = S3.head_object(s3, bucket, "a")
+    assert {:ok, _} = S3.delete_object(s3, bucket, "a/b")
+    assert {:ok, _} = S3.delete_object(s3, bucket, "a", %{"VersionId" => marker})
+    assert {:ok, %{body: "before"}} = S3.get_object(s3, bucket, "a")
   end
 
   test "conditional writes, reads, copies and deletes", %{s3: s3, bucket: bucket} do

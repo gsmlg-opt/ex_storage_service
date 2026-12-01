@@ -2,16 +2,18 @@ defmodule ExStorageService.Metadata.FilesystemNamespaceTest do
   use ExUnit.Case, async: false
 
   alias ExStorageService.Metadata
-  alias ExStorageService.Metadata.{FilesystemNamespace, Keys, ObjectCommit}
+  alias ExStorageService.CloudCache.Config, as: Gateway
+  alias ExStorageService.Metadata.{BucketConfig, FilesystemNamespace, Keys, ObjectCommit}
   alias ExStorageService.Metadata.Backend.Concord, as: Backend
 
   # Pause independently prepared transactions immediately before the real
   # Concord commit. Both writers must have observed the empty namespace.
   defmodule BarrierBackend do
     defdelegate get(key, opts), to: Backend
-    defdelegate prefix_scan(prefix, opts), to: Backend
     defdelegate resolve_operation(key, opts), to: Backend
     defdelegate resolve_transaction(key, opts), to: Backend
+
+    def list_page(prefix, cursor, _limit, opts), do: Backend.list_page(prefix, cursor, 1, opts)
 
     def transaction(spec, opts) do
       if coordinator = Process.delete(:namespace_commit_barrier) do
@@ -26,6 +28,13 @@ defmodule ExStorageService.Metadata.FilesystemNamespaceTest do
 
       Backend.transaction(spec, opts)
     end
+  end
+
+  defmodule PointBackend do
+    defdelegate get(key, opts), to: Backend
+    defdelegate resolve_operation(key, opts), to: Backend
+    defdelegate resolve_transaction(key, opts), to: Backend
+    defdelegate transaction(spec, opts), to: Backend
   end
 
   setup do
@@ -97,6 +106,53 @@ defmodule ExStorageService.Metadata.FilesystemNamespaceTest do
              FilesystemNamespace.status(ctx.bucket)
   end
 
+  test "filesystem policy and upstream-authoritative gateway mode are mutually exclusive", ctx do
+    assert :ok = Gateway.set_config(ctx.bucket, enabled: true)
+
+    assert {:error, :filesystem_namespace_gateway_unsupported} =
+             FilesystemNamespace.enable(ctx.bucket)
+
+    assert {:ok, :disabled} = FilesystemNamespace.status(ctx.bucket)
+
+    assert :ok = Gateway.set_config(ctx.bucket, enabled: false)
+    assert :ok = FilesystemNamespace.enable(ctx.bucket)
+
+    assert {:error, :filesystem_namespace_gateway_unsupported} =
+             Gateway.set_config(ctx.bucket, enabled: true)
+
+    assert {:error, :filesystem_namespace_gateway_unsupported} =
+             BucketConfig.put(ctx.bucket, "cloud_cache", %{"enabled" => true})
+
+    assert {:ok, %{enabled: false}} = Gateway.get_config(ctx.bucket)
+
+    stale_gateway_head = %{gateway_operation_id: "in-flight", version_id: "gateway-version"}
+
+    spec = %{
+      compare: [],
+      success: [{:put, Keys.object_head(ctx.bucket, "path"), stale_gateway_head, %{}}],
+      failure: []
+    }
+
+    assert {:error, :filesystem_namespace_gateway_unsupported} =
+             FilesystemNamespace.augment(Backend, ctx.bucket, spec, [])
+  end
+
+  test "independently prepared gateway and namespace transitions share the bucket fence", ctx do
+    coordinator = self()
+
+    gateway =
+      Task.async(fn ->
+        Process.put(:namespace_commit_barrier, coordinator)
+        Gateway.set_config(ctx.bucket, %{enabled: true}, backend: BarrierBackend)
+      end)
+
+    assert_receive {:namespace_prepared, writer}, 10_000
+    assert :ok = FilesystemNamespace.enable(ctx.bucket)
+    send(writer, :publish)
+    assert {:error, :filesystem_namespace_gateway_unsupported} = Task.await(gateway, 30_000)
+    assert {:error, :not_found} = Gateway.get_config(ctx.bucket)
+  end
+
   test "an opt-in fences an older independently prepared flat-key publication", ctx do
     coordinator = self()
 
@@ -128,6 +184,17 @@ defmodule ExStorageService.Metadata.FilesystemNamespaceTest do
     assert {:error, {:filesystem_namespace_conflicts, _}} = put(ctx.bucket, "cafe\u0301.md")
     assert {:ok, _} = put(ctx.bucket, "literal%2Fname")
     assert {:ok, _} = put(ctx.bucket, "literal/name")
+  end
+
+  test "publication checks every head page while an exact overwrite needs no head listing", ctx do
+    assert :ok = FilesystemNamespace.enable(ctx.bucket)
+    assert {:ok, _} = put(ctx.bucket, "a")
+    assert {:ok, _} = put(ctx.bucket, "z")
+
+    assert {:error, {:filesystem_namespace_conflicts, [%{other: "z"}]}} =
+             put(ctx.bucket, "z/child", backend: BarrierBackend)
+
+    assert {:ok, _} = put(ctx.bucket, "z", backend: PointBackend)
   end
 
   test "a delete-marker removal cannot re-expose a conflicting historical file", ctx do
