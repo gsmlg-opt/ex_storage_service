@@ -248,6 +248,8 @@ defmodule ExStorageServiceSdk.S3.RetryTest do
 
     assert_receive {:state, state}, 2_000
     ref = Process.monitor(state)
+    assert {:monitored_by, observers} = Process.info(state, :monitored_by)
+    assert self() in observers
     send(owner, :finish)
     assert_receive {:DOWN, ^ref, :process, ^state, :normal}
   end
