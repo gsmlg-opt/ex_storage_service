@@ -88,6 +88,23 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(state['release_sha'], committed)
         release.commit('0.6.8', self.prepared, self.output)
 
+    def test_retry_with_retained_preparation_reuses_identical_canonical_refs(self):
+        release.prepare('0.6.8', self.prepared)
+        state = json.loads(self.prepared.read_text())
+        self.assertFalse(state['reused'])
+        release.commit('0.6.8', self.prepared, self.output)
+        with patch.object(release, 'git', wraps=release.git) as commands:
+            release.commit('0.6.8', self.prepared, self.output)
+        self.assertFalse(any(call.args[0] == 'push' for call in commands.call_args_list))
+        self.assertEqual(json.loads(self.output.read_text())['release_sha'], state['release_sha'])
+
+    def test_retry_with_retained_preparation_rejects_another_canonical_tag(self):
+        release.prepare('0.6.8', self.prepared)
+        self.run_git('tag', 'v0.6.8', self.source)
+        self.run_git('push', 'origin', 'refs/tags/v0.6.8')
+        with self.assertRaisesRegex(RuntimeError, 'Canonical release refs differ'):
+            release.commit('0.6.8', self.prepared, self.output)
+
     def test_retry_rejects_unrelated_requested_source(self):
         release.prepare('0.6.8', self.prepared)
         release.commit('0.6.8', self.prepared, self.output)

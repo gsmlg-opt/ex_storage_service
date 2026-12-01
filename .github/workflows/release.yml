@@ -32,8 +32,8 @@ env:
   RELEASE_VERSION: ${{ inputs.version }}
 
 jobs:
-  validate-and-tag:
-    name: Validate all candidates before publication
+  validate-candidate:
+    name: Validate the exact source and prepare synchronized versions
     runs-on: ubuntu-26.04
     env:
       # This isolated job runs Mix sequentially; avoid elixir-lang/elixir#15761.
@@ -41,7 +41,10 @@ jobs:
     outputs:
       source_sha: ${{ steps.prepared.outputs.source_sha }}
       release_sha: ${{ steps.prepared.outputs.release_sha }}
-      image_digest: ${{ steps.image.outputs.digest }}
+      image_status: ${{ steps.image_status.outputs.status }}
+      image_digest: ${{ steps.image_status.outputs.digest }}
+      legacy_image: ${{ steps.candidate.outputs.legacy_image }}
+      image_arches: ${{ steps.candidate.outputs.image_arches }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -118,86 +121,31 @@ jobs:
             --version "$RELEASE_VERSION" --manifest "$RUNNER_TEMP/cli-package/manifest.json" \
             --candidate-package "$RUNNER_TEMP/cli-package/ex_storage_service_cli.tar" --allow-missing \
             --status-file "$RUNNER_TEMP/cli-preflight.json" --output "$RUNNER_TEMP/cli-public.tar"
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GHCR_TOKEN }}
-      - uses: docker/setup-buildx-action@v4
       - name: Detect an existing immutable image
         id: image_status
         run: |
           python3 scripts/release/release.py image-status --version "$RELEASE_VERSION" --image "$IMAGE_NAME" --output "$RUNNER_TEMP/image-status.json"
-      - name: Capture actual image build-start timestamp
-        if: steps.image_status.outputs.status == 'absent'
-        id: build_time
-        run: printf 'value=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v7
-        if: steps.image_status.outputs.status == 'absent'
-        with:
-          context: .
-          push: false
-          load: true
-          tags: ${{ env.IMAGE_NAME }}:${{ inputs.version }}
-          labels: |
-            org.opencontainers.image.version=${{ inputs.version }}
-            org.opencontainers.image.revision=${{ steps.prepared.outputs.source_sha }}
-            org.opencontainers.image.created=${{ steps.build_time.outputs.value }}
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          build-args: |
-            ESS_BUILD_GIT_REF=v${{ inputs.version }}
-            ESS_BUILD_GIT_SHA=${{ steps.prepared.outputs.source_sha }}
-            ESS_BUILD_TIME=${{ steps.build_time.outputs.value }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Validate built or reused image at runtime
+      - name: Preserve the validated version commit for the native image jobs
+        id: candidate
         env:
-          IMAGE_STATUS: ${{ steps.image_status.outputs.status }}
-          IMAGE_DIGEST: ${{ steps.image_status.outputs.digest }}
           SOURCE_SHA: ${{ steps.prepared.outputs.source_sha }}
-        run: |
-          candidate="$IMAGE_NAME:$RELEASE_VERSION"
-          if test "$IMAGE_STATUS" = reused; then
-            candidate="$IMAGE_NAME@$IMAGE_DIGEST"
-            docker pull "$candidate"
-          fi
-          python3 scripts/release/release.py smoke --version "$RELEASE_VERSION" --image "$candidate" --source "$SOURCE_SHA" --output "$RUNNER_TEMP/image-smoke.json"
-      - name: Publish explicit main and canonical tag atomically
-        run: |
-          python3 scripts/release/release.py commit --version "$RELEASE_VERSION" --prepared "$RUNNER_TEMP/prepared-release.json" --output "$RUNNER_TEMP/release-provenance.json"
-      - name: Publish only a missing validated image
-        id: image
-        env:
           IMAGE_STATUS: ${{ steps.image_status.outputs.status }}
         run: |
-          if test "$IMAGE_STATUS" = absent; then
-            python3 scripts/release/release.py image-status --version "$RELEASE_VERSION" --image "$IMAGE_NAME" --output "$RUNNER_TEMP/image-race-check.json"
-            python3 - <<'PY'
-          import json, os, pathlib
-          status = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'image-race-check.json').read_text())['status']
-          if status != 'absent':
-              raise SystemExit('Image appeared during validation; retry to verify immutable bytes')
-          PY
-            docker push "$IMAGE_NAME:$RELEASE_VERSION"
+          git bundle create "$RUNNER_TEMP/prepared-release.bundle" HEAD --not "$SOURCE_SHA^"
+          legacy_image=false
+          image_arches='["amd64","arm64"]'
+          if test "$IMAGE_STATUS" = reused && ! git cat-file -e "$SOURCE_SHA:scripts/release/mirror_images.py" 2>/dev/null; then
+            legacy_image=true
+            image_arches='["amd64"]'
           fi
-          python3 scripts/release/release.py image-status --version "$RELEASE_VERSION" --image "$IMAGE_NAME" --output "$RUNNER_TEMP/published-image.json"
-          python3 - <<'PY'
-          import json, os, pathlib
-          root = pathlib.Path(os.environ['RUNNER_TEMP'])
-          before = json.loads((root / 'image-status.json').read_text())
-          after = json.loads((root / 'published-image.json').read_text())
-          if after['status'] != 'reused' or (before['status'] == 'reused' and before['digest'] != after['digest']):
-              raise SystemExit('Published image missing or changed')
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f"digest={after['digest']}\n")
-          PY
+          printf 'legacy_image=%s\nimage_arches=%s\n' "$legacy_image" "$image_arches" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
-          name: umbrella-v${{ inputs.version }}-verification
+          name: prepared-release
           path: |
-            ${{ runner.temp }}/release-provenance.json
-            ${{ runner.temp }}/image-smoke.json
-            ${{ runner.temp }}/published-image.json
+            ${{ runner.temp }}/prepared-release.bundle
+            ${{ runner.temp }}/prepared-release.json
+            ${{ runner.temp }}/image-status.json
             ${{ runner.temp }}/core-preflight.json
             ${{ runner.temp }}/cli-preflight.json
           if-no-files-found: error
@@ -211,6 +159,216 @@ jobs:
             ${{ runner.temp }}/cli-package/commands.json
             ${{ runner.temp }}/prepared-release.json
           if-no-files-found: warn
+
+  validate-image:
+    name: Build and validate linux/${{ matrix.arch }}
+    needs: validate-candidate
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.validate-candidate.outputs.image_arches) }}
+    env:
+      IMAGE_STATUS: ${{ needs.validate-candidate.outputs.image_status }}
+      EXISTING_DIGEST: ${{ needs.validate-candidate.outputs.image_digest }}
+      SOURCE_SHA: ${{ needs.validate-candidate.outputs.source_sha }}
+      LEGACY_IMAGE: ${{ needs.validate-candidate.outputs.legacy_image }}
+      DOCKER_DEFAULT_PLATFORM: linux/${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate-candidate.outputs.source_sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: prepared-release
+          path: ${{ runner.temp }}
+      - name: Restore the exact validated version commit
+        env:
+          RELEASE_SHA: ${{ needs.validate-candidate.outputs.release_sha }}
+        run: |
+          git fetch "$RUNNER_TEMP/prepared-release.bundle" HEAD
+          test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
+          git checkout --detach FETCH_HEAD
+      - uses: docker/login-action@v4
+        if: env.IMAGE_STATUS == 'absent'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN }}
+      - uses: docker/setup-buildx-action@v4
+      - name: Capture actual image build-start timestamp
+        if: env.IMAGE_STATUS == 'absent'
+        id: build_time
+        run: printf 'value=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v7
+        if: env.IMAGE_STATUS == 'absent'
+        id: image
+        with:
+          context: .
+          platforms: ${{ env.DOCKER_DEFAULT_PLATFORM }}
+          outputs: type=image,name=${{ env.IMAGE_NAME }},oci-mediatypes=true,push-by-digest=true,name-canonical=true,push=true
+          provenance: false
+          labels: |
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.revision=${{ env.SOURCE_SHA }}
+            org.opencontainers.image.created=${{ steps.build_time.outputs.value }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          build-args: |
+            ESS_BUILD_GIT_REF=v${{ inputs.version }}
+            ESS_BUILD_GIT_SHA=${{ env.SOURCE_SHA }}
+            ESS_BUILD_TIME=${{ steps.build_time.outputs.value }}
+          cache-from: type=gha,scope=ess-${{ matrix.arch }}
+          cache-to: type=gha,scope=ess-${{ matrix.arch }},mode=max
+      - name: Verify the native runtime and record its manifest digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          BUILT_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          digest="$BUILT_DIGEST"
+          if test "$IMAGE_STATUS" = reused; then
+            digest="$EXISTING_DIGEST"
+            if test "$LEGACY_IMAGE" != true; then
+              digest=$(docker buildx imagetools inspect --raw "$IMAGE_NAME@$EXISTING_DIGEST" |
+                jq -er --arg arch "$ARCH" '
+                  select(.mediaType == "application/vnd.oci.image.index.v1+json")
+                  | [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)]
+                  | if length == 1 then .[0].digest else error("Expected one native image") end')
+            fi
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          candidate="$IMAGE_NAME@$digest"
+          docker pull "$candidate"
+          test "$(docker image inspect "$candidate" --format '{{.Os}}/{{.Architecture}}')" = "$DOCKER_DEFAULT_PLATFORM"
+          python3 scripts/release/release.py smoke --version "$RELEASE_VERSION" --image "$candidate" --source "$SOURCE_SHA" --output "$RUNNER_TEMP/image-smoke-$ARCH.json"
+          printf '%s\n' "$digest" > "$RUNNER_TEMP/$ARCH.digest"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-image-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/${{ matrix.arch }}.digest
+            ${{ runner.temp }}/image-smoke-${{ matrix.arch }}.json
+          if-no-files-found: error
+
+  validate-and-tag:
+    name: Verify the mixed mirror and publish the canonical release and image
+    needs: [validate-candidate, validate-image]
+    runs-on: ubuntu-26.04
+    env:
+      SOURCE_SHA: ${{ needs.validate-candidate.outputs.source_sha }}
+      RELEASE_SHA: ${{ needs.validate-candidate.outputs.release_sha }}
+      IMAGE_STATUS: ${{ needs.validate-candidate.outputs.image_status }}
+      LEGACY_IMAGE: ${{ needs.validate-candidate.outputs.legacy_image }}
+    outputs:
+      source_sha: ${{ env.SOURCE_SHA }}
+      release_sha: ${{ env.RELEASE_SHA }}
+      image_digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: prepared-release
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-image-*
+          path: ${{ runner.temp }}
+          merge-multiple: true
+      - name: Restore the exact validated version commit
+        run: |
+          git fetch "$RUNNER_TEMP/prepared-release.bundle" HEAD
+          test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_SHA"
+          git checkout --detach FETCH_HEAD
+      - uses: actions/setup-python@v7
+        if: env.LEGACY_IMAGE != 'true'
+        with:
+          python-version: "3.12"
+      - uses: docker/setup-qemu-action@v4
+        if: env.LEGACY_IMAGE != 'true'
+        with:
+          platforms: arm64
+      - name: Exercise authenticated S3 through the mixed-architecture mirror
+        if: env.LEGACY_IMAGE != 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mirror-venv"
+          "$RUNNER_TEMP/mirror-venv/bin/pip" install -r e2e/hardening-requirements.txt
+          read -r amd64 < "$RUNNER_TEMP/amd64.digest"
+          read -r arm64 < "$RUNNER_TEMP/arm64.digest"
+          "$RUNNER_TEMP/mirror-venv/bin/python" scripts/release/mirror_images.py \
+            --amd64 "$IMAGE_NAME@$amd64" --arm64 "$IMAGE_NAME@$arm64" \
+            --output "$RUNNER_TEMP/image-mirror.json"
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN }}
+      - uses: docker/setup-buildx-action@v4
+      - name: Publish explicit main and canonical tag atomically
+        run: |
+          python3 scripts/release/release.py commit --version "$RELEASE_VERSION" --prepared "$RUNNER_TEMP/prepared-release.json" --output "$RUNNER_TEMP/release-provenance.json"
+      - name: Publish only a missing validated image
+        id: image
+        run: |
+          if test "$IMAGE_STATUS" = absent; then
+            python3 scripts/release/release.py image-status --version "$RELEASE_VERSION" --image "$IMAGE_NAME" --output "$RUNNER_TEMP/image-race-check.json"
+            if jq -e '.status == "absent"' "$RUNNER_TEMP/image-race-check.json"; then
+              read -r amd64 < "$RUNNER_TEMP/amd64.digest"
+              read -r arm64 < "$RUNNER_TEMP/arm64.digest"
+              docker buildx imagetools create --tag "$IMAGE_NAME:$RELEASE_VERSION" \
+                "$IMAGE_NAME@$amd64" "$IMAGE_NAME@$arm64"
+            fi
+          fi
+          python3 scripts/release/release.py image-status --version "$RELEASE_VERSION" --image "$IMAGE_NAME" --output "$RUNNER_TEMP/published-image.json"
+          if test "$LEGACY_IMAGE" != true; then
+            digest=$(jq -er '.digest' "$RUNNER_TEMP/published-image.json")
+            read -r amd64 < "$RUNNER_TEMP/amd64.digest"
+            read -r arm64 < "$RUNNER_TEMP/arm64.digest"
+            docker buildx imagetools inspect --raw "$IMAGE_NAME@$digest" |
+              jq -e --arg amd64 "$amd64" --arg arm64 "$arm64" '
+                .mediaType == "application/vnd.oci.image.index.v1+json" and
+                ([.manifests[] | {os: .platform.os, arch: .platform.architecture, digest}] | sort_by(.arch)) ==
+                  [{os: "linux", arch: "amd64", digest: $amd64}, {os: "linux", arch: "arm64", digest: $arm64}]'
+          fi
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          before = json.loads((root / 'image-status.json').read_text())
+          after = json.loads((root / 'published-image.json').read_text())
+          if after['status'] != 'reused' or (before['status'] == 'reused' and before['digest'] != after['digest']):
+              raise SystemExit('Published image missing or changed')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f"digest={after['digest']}\n")
+          PY
+      - name: Publish the canonical commit SHA tag at the verified index
+        if: env.LEGACY_IMAGE != 'true'
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          sha_tag="sha-${RELEASE_SHA:0:7}"
+          status="$RUNNER_TEMP/image-sha-status.json"
+          python3 scripts/release/release.py image-status --version "$RELEASE_VERSION" --image "$IMAGE_NAME" --image-reference "$sha_tag" --output "$status"
+          if jq -e '.status == "absent"' "$status"; then
+            docker buildx imagetools create --prefer-index=false --tag "$IMAGE_NAME:$sha_tag" "$IMAGE_NAME@$IMAGE_DIGEST"
+            python3 scripts/release/release.py image-status --version "$RELEASE_VERSION" --image "$IMAGE_NAME" --image-reference "$sha_tag" --output "$status"
+          fi
+          jq -e --arg digest "$IMAGE_DIGEST" '.status == "reused" and .digest == $digest' "$status"
+      - name: Retain the original amd64 smoke receipt name
+        run: cp "$RUNNER_TEMP/image-smoke-amd64.json" "$RUNNER_TEMP/image-smoke.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: umbrella-v${{ inputs.version }}-verification
+          path: |
+            ${{ runner.temp }}/release-provenance.json
+            ${{ runner.temp }}/image-smoke.json
+            ${{ runner.temp }}/image-smoke-*.json
+            ${{ runner.temp }}/image-mirror.json
+            ${{ runner.temp }}/published-image.json
+            ${{ runner.temp }}/core-preflight.json
+            ${{ runner.temp }}/cli-preflight.json
+          if-no-files-found: error
 
   publish-core:
     needs: validate-and-tag

@@ -88,6 +88,33 @@ class DailyWorkflowTest(unittest.TestCase):
         finalize = text.split("  finalize:\n", 1)[1]
         self.assertIn("publish-sdk", finalize.split("runs-on", 1)[0])
 
+    def test_image_publication_waits_for_both_native_smokes_and_the_mixed_pair(self):
+        workflow = self.workflow("release.yml")
+        native = workflow.split("  validate-image:\n", 1)[1].split("  validate-and-tag:\n", 1)[0]
+        publish = workflow.split("  validate-and-tag:\n", 1)[1].split("  publish-core:\n", 1)[0]
+        self.assertIn("""image_arches='["amd64","arm64"]'""", workflow)
+        self.assertIn("ubuntu-26.04-arm", native)
+        self.assertIn("push-by-digest=true", native)
+        self.assertNotIn("tags:", native)
+        self.assertLess(native.index("release.py smoke"), native.index("release-image-"))
+        self.assertIn("needs: [validate-candidate, validate-image]", publish)
+        self.assertLess(publish.index("mirror_images.py"), publish.index("release.py commit"))
+        self.assertLess(publish.index("image-race-check.json"), publish.index("imagetools create --tag"))
+        self.assertIn("application/vnd.oci.image.index.v1+json", publish)
+        self.assertIn('sha_tag="sha-${RELEASE_SHA:0:7}"', publish)
+        self.assertIn('"$RUNNER_TEMP/image-smoke.json"', publish)
+
+    def test_edge_and_sha_tags_share_a_validated_multi_architecture_index(self):
+        build = self.workflow("build.yml")
+        publish = build.split("  publish:\n", 1)[1]
+        self.assertIn("runner: ubuntu-26.04-arm", build)
+        self.assertIn("push-by-digest=true", build)
+        self.assertIn("needs: build", publish)
+        self.assertIn("type=raw,value=edge", publish)
+        self.assertIn("type=sha,prefix=sha-", publish)
+        self.assertIn('test -z "$release_ref" || test "$tag" = "$IMAGE_NAME:edge"', publish)
+        self.assertLess(publish.index("imagetools create --dry-run"), publish.index("imagetools create \"${arguments[@]}\""))
+
     def test_cli_publication_compiles_with_the_release_rust_toolchain(self):
         toolchain = re.search(r"uses: dtolnay/rust-toolchain@\S+", self.workflow("release.yml"))
         self.assertIsNotNone(toolchain)

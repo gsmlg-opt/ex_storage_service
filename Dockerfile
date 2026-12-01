@@ -36,6 +36,7 @@ COPY mix.exs mix.lock ./
 COPY apps/ex_storage_service/mix.exs ./apps/ex_storage_service/mix.exs
 COPY apps/ex_storage_service_cluster/mix.exs ./apps/ex_storage_service_cluster/mix.exs
 COPY apps/ex_storage_service_cli/mix.exs ./apps/ex_storage_service_cli/mix.exs
+COPY apps/ex_storage_service_sdk/mix.exs ./apps/ex_storage_service_sdk/mix.exs
 COPY apps/ex_storage_service_s3/mix.exs ./apps/ex_storage_service_s3/mix.exs
 COPY apps/ex_storage_service_web/mix.exs ./apps/ex_storage_service_web/mix.exs
 

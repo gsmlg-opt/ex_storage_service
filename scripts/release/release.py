@@ -130,19 +130,20 @@ def commit(version, prepared, path):
         raise RuntimeError("Validation changed the prepared source checkout")
     if set(versions(ROOT).values()) != {version}:
         raise RuntimeError("All components must have the requested committed version")
+    release = git("rev-parse", "HEAD")
+    remote = git("ls-remote", "origin", "refs/heads/main", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+    refs = {ref: sha for sha, ref in (line.split() for line in remote.splitlines())}
+    remote_tag = refs.get(f"refs/tags/{tag}^{{}}", refs.get(f"refs/tags/{tag}"))
+    remote_main = refs.get("refs/heads/main")
     if state["reused"]:
-        release = git("rev-parse", "HEAD")
-        remote = git("ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
-        remote_sha = remote.splitlines()[-1].split()[0] if remote else None
-        if release != remote_sha:
+        if release != remote_tag:
             raise RuntimeError("Existing release tag moved during validation")
+    elif remote_tag:
+        if release != remote_tag or release != remote_main:
+            raise RuntimeError("Canonical release refs differ from the prepared release")
     else:
-        remote = git("ls-remote", "origin", "refs/heads/main").split()[0]
-        if remote != state["source_sha"]:
+        if remote_main != state["source_sha"]:
             raise RuntimeError("origin/main advanced during validation; refusing to publish")
-        if git("ls-remote", "origin", f"refs/tags/{tag}"):
-            raise RuntimeError("Release tag appeared during validation; rerun to verify it")
-        release = git("rev-parse", "HEAD")
         git("tag", tag, release)
         git("push", "--atomic", "origin", "HEAD:refs/heads/main", f"refs/tags/{tag}")
     output(path, {**state, "release_sha": release})
@@ -260,6 +261,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--prepared", type=Path)
     parser.add_argument("--image")
+    parser.add_argument("--image-reference")
     parser.add_argument("--source")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?", args.version):
@@ -271,7 +273,9 @@ def main():
     elif args.command == "validate":
         validate(args.version, args.output)
     elif args.command == "image-status":
-        image_status(args.image, args.version, args.output)
+        if args.image_reference and not re.fullmatch(r"sha-[0-9a-f]{7}", args.image_reference):
+            parser.error("Invalid image SHA reference")
+        image_status(args.image, args.image_reference or args.version, args.output)
     elif args.command == "promote-latest":
         output(args.output, {"promote": promote_latest(args.version)})
     else:
