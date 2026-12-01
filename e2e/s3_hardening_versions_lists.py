@@ -11,19 +11,22 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from s3_hardening_phase1 import Admission
+
 
 def check(value, message):
     if not value:
         raise AssertionError(message)
 
 
-def wire_head(s3, bucket, key, version=None):
+def wire_head(admission, s3, bucket, key, version):
     params = {"Bucket": bucket, "Key": key}
     if version is not None:
         params["VersionId"] = version
     url = s3.generate_presigned_url("head_object", Params=params, ExpiresIn=60,
                                     HttpMethod="HEAD")
     request = urllib.request.Request(url, method="HEAD")
+    admission.acquire()
     try:
         response = urllib.request.urlopen(request, timeout=30)
     except urllib.error.HTTPError as failure:
@@ -45,6 +48,8 @@ def main():
         aws_secret_access_key=os.environ["E2E_SECRET_ACCESS_KEY"], region_name="us-east-1",
         config=Config(signature_version="s3v4", retries={"max_attempts": 0},
                       s3={"addressing_style": "path"})) for endpoint in endpoints]
+    admission = Admission(initial_tokens=0)
+    admission.attach(clients)
     first, last = clients[0], clients[-1]
     bucket = "hardening-versions-" + uuid.uuid4().hex[:16]
     first.create_bucket(Bucket=bucket)
@@ -69,7 +74,7 @@ def main():
                 check(body.read() == b"numbered", "explicit historical bytes")
             check(historical["VersionId"] == numbered, "historical GET version header")
             for version, expected in ((None, b"suspended-two"), (numbered, b"numbered")):
-                status, headers, body = wire_head(s3, bucket, "versioned", version)
+                status, headers, body = wire_head(admission, s3, bucket, "versioned", version)
                 check(status == 200 and body == b"", "successful HEAD has no body")
                 check(headers["x-amz-version-id"] == (version or "null")
                       and int(headers["Content-Length"]) == len(expected),
@@ -91,13 +96,13 @@ def main():
                 check(failure.response["Error"]["Code"] == "NoSuchVersion"
                       and failure.response["ResponseMetadata"]["HTTPStatusCode"] == 404,
                       "missing explicit GET version error")
-            status, _, body = wire_head(s3, bucket, "versioned", "missing-version")
+            status, _, body = wire_head(admission, s3, bucket, "versioned", "missing-version")
             check(status == 404 and body == b"", "missing explicit HEAD version is bodyless")
         marker = first.delete_object(Bucket=bucket, Key="versioned")
         check(marker["DeleteMarker"] and marker["VersionId"] == "null", "null delete marker")
         for s3 in clients:
             for version, expected_status in ((None, 404), ("null", 405)):
-                status, headers, body = wire_head(s3, bucket, "versioned", version)
+                status, headers, body = wire_head(admission, s3, bucket, "versioned", version)
                 check(status == expected_status and body == b"", "marker HEAD error is bodyless")
                 check(headers["x-amz-delete-marker"] == "true"
                       and headers["x-amz-version-id"] == "null", "marker HEAD identity headers")

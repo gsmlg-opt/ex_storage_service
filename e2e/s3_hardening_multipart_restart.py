@@ -13,6 +13,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from s3_hardening_phase1 import Admission
 
 ATTRIBUTES = {"ContentType": "application/ess-restart", "ContentLanguage": "zh",
               "CacheControl": "max-age=42", "ContentDisposition": "inline; filename=restart.bin",
@@ -25,18 +26,20 @@ def check(condition, message):
         raise AssertionError(message)
 
 
-def clients():
+def clients(admission):
     endpoints = os.environ["E2E_S3_ENDPOINTS"].split(",")
     for endpoint in endpoints:
         url = urllib.parse.urlsplit(endpoint)
         check(url.scheme in ("http", "https") and url.hostname in ("localhost", "127.0.0.1", "::1")
               and not url.username and not url.password and url.path in ("", "/")
               and not url.query and not url.fragment, "disposable loopback endpoint required")
-    return endpoints, [boto3.client("s3", endpoint_url=endpoint,
+    servers = [boto3.client("s3", endpoint_url=endpoint,
         aws_access_key_id=os.environ["E2E_ACCESS_KEY_ID"],
         aws_secret_access_key=os.environ["E2E_SECRET_ACCESS_KEY"], region_name="us-east-1",
         config=Config(signature_version="s3v4", retries={"max_attempts": 0},
                       s3={"addressing_style": "path"})) for endpoint in endpoints]
+    admission.attach(servers)
+    return endpoints, servers
 
 
 def prepare(s3, endpoints):
@@ -144,7 +147,7 @@ def main():
     root = args.state.parent.resolve()
     check(root.parent == Path("/tmp") and root.name.startswith("ess-s3-hardening-")
           and root.is_dir() and not args.state.is_symlink(), "fresh disposable state root required")
-    endpoints, servers = clients()
+    endpoints, servers = clients(Admission(initial_tokens=0))
     if args.stage == "prepare":
         check(not args.state.exists(), "refusing to overwrite restart state")
         state = prepare(servers[0], endpoints)

@@ -12,8 +12,11 @@ import uuid
 import boto3
 from botocore.config import Config
 
+from s3_hardening_phase1 import Admission
+
 
 def main():
+    admission = Admission(initial_tokens=0)
     endpoints = os.environ["E2E_S3_ENDPOINTS"].split(",")
     credentials = [os.environ["E2E_ACCESS_KEY_ID"], os.environ["E2E_SECRET_ACCESS_KEY"]]
     mc = os.environ.get("ESS_HARDENING_MC", "/tmp/ess-s3-hardening-tools/mc")
@@ -24,7 +27,10 @@ def main():
                    AWS_DEFAULT_REGION="us-east-1", AWS_EC2_METADATA_DISABLED="true",
                    AWS_PAGER="", AWS_CONFIG_FILE=str(root / "aws-config"),
                    AWS_SHARED_CREDENTIALS_FILE=str(root / "aws-credentials"))
-        def run(argv, binary=False):
+        def run(argv, binary=False, request_budget=8):
+            # The fixed-size CLI transfers may use several S3 calls per command.
+            if request_budget:
+                admission.acquire(request_budget)
             result = subprocess.run(argv, env=env, capture_output=True, timeout=120)
             if result.returncode:
                 detail = result.stderr.decode(errors="replace")
@@ -32,8 +38,8 @@ def main():
                     detail = detail.replace(secret, "[redacted]").replace(urllib.parse.quote(secret, safe=""), "[redacted]")
                 raise AssertionError(f"{Path(argv[0]).name} command failed {result.returncode}: {detail[:2000]}")
             return result.stdout if binary else result.stdout.decode()
-        tool_versions["aws"] = run(["aws", "--version"]).strip()
-        tool_versions["mc"] = run([mc, "--version"]).strip()
+        tool_versions["aws"] = run(["aws", "--version"], request_budget=0).strip()
+        tool_versions["mc"] = run([mc, "--version"], request_budget=0).strip()
         for endpoint in endpoints:
             parsed = urllib.parse.urlsplit(endpoint)
             assert parsed.scheme in ("http", "https") and parsed.hostname in ("localhost", "127.0.0.1", "::1")
@@ -42,6 +48,7 @@ def main():
             client = boto3.client("s3", endpoint_url=endpoint, aws_access_key_id=credentials[0],
                 aws_secret_access_key=credentials[1], region_name="us-east-1",
                 config=Config(signature_version="s3v4", s3={"addressing_style": "path"}))
+            admission.attach([client])
             client.create_bucket(Bucket=bucket)
             # This mc release parses MC_HOST credentials verbatim before URL parsing.
             # Generated ESS Base64 keys contain no credential delimiters.

@@ -18,6 +18,8 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from s3_hardening_phase1 import Admission
+
 
 def check(value, message):
     if not value:
@@ -44,8 +46,9 @@ def tags(response):
     return {entry["Key"]: entry["Value"] for entry in response["TagSet"]}
 
 
-def unsigned(endpoint, method, path, headers):
+def unsigned(admission, endpoint, method, path, headers):
     request = urllib.request.Request(endpoint + path, method=method, headers=headers)
+    admission.acquire()
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             return response.status, response.read(), response.headers
@@ -77,6 +80,8 @@ def main():
         region_name="us-east-1", config=Config(signature_version="s3v4",
             s3={"addressing_style": "path"}, retries={"total_max_attempts": 1},
             connect_timeout=5, read_timeout=30)) for endpoint in endpoints]
+    admission = Admission(initial_tokens=0)
+    admission.attach(clients)
     primary, peer = clients[0], clients[-1]
     bucket = "hardening-tags-" + uuid.uuid4().hex[:18]
     primary.create_bucket(Bucket=bucket)
@@ -180,7 +185,7 @@ def main():
         headers = {"Origin": "https://app.example.test", "Access-Control-Request-Method": "PUT",
                    "Access-Control-Request-Headers": "x-amz-meta-owner, content-type"}
         for endpoint in endpoints:
-            code, _, response_headers = unsigned(endpoint, "OPTIONS", f"/{bucket}/multipart", headers)
+            code, _, response_headers = unsigned(admission, endpoint, "OPTIONS", f"/{bucket}/multipart", headers)
             check(code == 200 and response_headers.get("Access-Control-Allow-Origin") == headers["Origin"],
                   "allowed preflight failed")
             vary = ",".join(response_headers.get_all("Vary", []))
@@ -188,10 +193,10 @@ def main():
                       ("origin", "access-control-request-method", "access-control-request-headers")),
                   "preflight cache variance incomplete")
             denied = dict(headers, Origin="https://attacker.invalid")
-            code, _, response_headers = unsigned(endpoint, "OPTIONS", f"/{bucket}/multipart", denied)
+            code, _, response_headers = unsigned(admission, endpoint, "OPTIONS", f"/{bucket}/multipart", denied)
             check(code == 403 and response_headers.get("Access-Control-Allow-Origin") is None,
                   "disallowed preflight accepted")
-            code, _, response_headers = unsigned(endpoint, "GET", f"/{bucket}/multipart",
+            code, _, response_headers = unsigned(admission, endpoint, "GET", f"/{bucket}/multipart",
                                                   {"Origin": headers["Origin"]})
             check(code == 403 and response_headers.get("Access-Control-Allow-Origin") == headers["Origin"],
                   "actual CORS bypassed authentication or omitted error headers")

@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Independent signed multipart response-loss and synchronized HTTP race probes."""
 import base64
-import concurrent.futures
 import hashlib
 import http.client
 import json
 import os
-import threading
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
@@ -17,6 +15,7 @@ from botocore.credentials import Credentials
 from botocore.exceptions import ClientError
 
 from s3_hardening_multipart_restart import clients, check
+from s3_hardening_phase1 import Admission
 
 
 def outcome(operation):
@@ -25,17 +24,6 @@ def outcome(operation):
     except ClientError as error:
         return {"ok": False, "code": error.response["Error"]["Code"],
                 "status": error.response["ResponseMetadata"]["HTTPStatusCode"]}
-
-
-def synchronized(operations):
-    barrier = threading.Barrier(len(operations), timeout=60)
-
-    def run(operation):
-        barrier.wait()
-        return outcome(operation)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(operations)) as pool:
-        return list(pool.map(run, operations))
 
 
 def allowed(result, codes):
@@ -97,7 +85,7 @@ def verify_object(servers, bucket, key, upload, manifest, data, version):
         check(len(versions(s3, bucket, key)) == 1, "late write/retry created another version")
 
 
-def discard_completion_body(endpoint, bucket, key, upload, manifest):
+def discard_completion_body(admission, endpoint, bucket, key, upload, manifest):
     root = ET.Element("CompleteMultipartUpload")
     for value in manifest:
         node = ET.SubElement(root, "Part")
@@ -113,13 +101,14 @@ def discard_completion_body(endpoint, bucket, key, upload, manifest):
     connection_type = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
     connection = connection_type(target.hostname, target.port, timeout=60)
     try:
+        admission.acquire()
         connection.request("POST", path, body=body, headers=dict(request.headers))
         response = connection.getresponse()
         status = response.status
         # Deliberately never call read(): no completion XML or VersionId is delivered
         # to this application. Header parsing may buffer socket bytes internally.
         response.close()
-        check(status == 200, "discarded completion HTTP status")
+        check(status == 200, f"discarded completion HTTP status: {status}")
     finally:
         connection.close()
 
@@ -130,10 +119,10 @@ def initiate(s3, bucket, key, data):
     return upload, [part(s3, bucket, key, upload, data)]
 
 
-def response_loss(servers, endpoints, bucket):
+def response_loss(admission, servers, endpoints, bucket):
     key, data = "response-loss", b"response-body-loss" * 1024
     upload, manifest = initiate(servers[0], bucket, key, data)
-    discard_completion_body(endpoints[0], bucket, key, upload, manifest)
+    discard_completion_body(admission, endpoints[0], bucket, key, upload, manifest)
     # Independent HEAD establishes the committed identity before any retry.
     version = servers[-1].head_object(Bucket=bucket, Key=key)["VersionId"]
     verify_object(servers, bucket, key, upload, manifest, data, version)
@@ -141,14 +130,14 @@ def response_loss(servers, endpoints, bucket):
             "version_id": version, "result": "passed"}
 
 
-def overwrite_race(servers, bucket, index):
+def overwrite_race(admission, servers, bucket, index):
     key = f"overwrite-{index}"
     original, replacement = b"o" * (5 * 1024 * 1024), b"r" * (5 * 1024 * 1024)
     a, b = servers[index % len(servers)], servers[(index + 1) % len(servers)]
     upload, manifest = initiate(a, bucket, key, original)
-    completed, overwritten = synchronized([
+    completed, overwritten = admission.synchronized([
         lambda: complete(a, bucket, key, upload, manifest),
-        lambda: part(b, bucket, key, upload, replacement)])
+        lambda: part(b, bucket, key, upload, replacement)], outcome, timeout=60)
     allowed(completed, {"InvalidPart", "ConditionalRequestConflict"})
     allowed(overwritten, {"NoSuchUpload", "ConditionalRequestConflict"})
     inventory = versions(a, bucket, key)
@@ -174,14 +163,14 @@ def overwrite_race(servers, bucket, index):
             "final_part": "replacement" if expected == replacement else "original", "result": "passed"}
 
 
-def abort_race(servers, bucket, index):
+def abort_race(admission, servers, bucket, index):
     key, data = f"abort-{index}", b"a" * (5 * 1024 * 1024)
     a, b = servers[index % len(servers)], servers[(index + 1) % len(servers)]
     upload, manifest = initiate(a, bucket, key, data)
-    completed, aborted, late = synchronized([
+    completed, aborted, late = admission.synchronized([
         lambda: complete(a, bucket, key, upload, manifest),
         lambda: b.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload),
-        lambda: part(b, bucket, key, upload, b"concurrent-extra-part", 2)])
+        lambda: part(b, bucket, key, upload, b"concurrent-extra-part", 2)], outcome, timeout=60)
     allowed(completed, {"NoSuchUpload", "ConditionalRequestConflict"})
     allowed(aborted, {"NoSuchUpload", "ConditionalRequestConflict"})
     allowed(late, {"NoSuchUpload", "ConditionalRequestConflict"})
@@ -214,7 +203,8 @@ def abort_race(servers, bucket, index):
 
 
 def main():
-    endpoints, servers = clients()
+    admission = Admission(initial_tokens=0)
+    endpoints, servers = clients(admission)
     bucket = "hardening-multipart-races-" + uuid.uuid4().hex[:16]
     s3 = servers[0]
     s3.create_bucket(Bucket=bucket)
@@ -222,12 +212,12 @@ def main():
     print(json.dumps({"profile": "multipart-races", "event": "started", "bucket": bucket,
                       "endpoints": endpoints}), flush=True)
     # Retain disposable state on failure for inspection; cleanup follows passing invariants only.
-    results = [response_loss(servers, endpoints, bucket)]
+    results = [response_loss(admission, servers, endpoints, bucket)]
     print(json.dumps(results[-1]), flush=True)
     for index in range(4):
-        results.append(overwrite_race(servers, bucket, index))
+        results.append(overwrite_race(admission, servers, bucket, index))
         print(json.dumps(results[-1]), flush=True)
-        results.append(abort_race(servers, bucket, index))
+        results.append(abort_race(admission, servers, bucket, index))
         print(json.dumps(results[-1]), flush=True)
     check(not s3.list_multipart_uploads(Bucket=bucket).get("Uploads"), "race left an active upload")
     for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket):
@@ -235,7 +225,7 @@ def main():
             s3.delete_object(Bucket=bucket, Key=item["Key"], VersionId=item["VersionId"])
     s3.delete_bucket(Bucket=bucket)
     print(json.dumps({"profile": "multipart-races", "result": "passed", "endpoints": endpoints,
-                      "checks": results, "synchronization": "thread barriers; no sleeps"}))
+                      "checks": results, "synchronization": "thread barriers; admission reserved before release"}))
 
 
 if __name__ == "__main__":

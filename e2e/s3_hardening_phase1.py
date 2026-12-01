@@ -27,8 +27,10 @@ class Admission:
     its barrier. Racing sends do not acquire this lock or sleep after release.
     One conservative budget covers every endpoint sharing the fixture key.
     """
-    def __init__(self):
-        self.tokens = 32.0
+    def __init__(self, initial_tokens=32):
+        # Later profiles share the server's token bucket. Starting their
+        # local allowance empty preserves the budget across process boundaries.
+        self.tokens = float(initial_tokens)
         self.updated = time.monotonic()
         self.lock = threading.Lock()
         self.local = threading.local()
@@ -51,9 +53,24 @@ class Admission:
     def reserved(self, operation):
         self.local.reserved = True
         try:
-            return status(operation)
+            return operation()
         finally:
             self.local.reserved = False
+
+    def attach(self, clients):
+        for client in clients:
+            client.meta.events.register("before-call.s3", self.acquire)
+
+    def synchronized(self, operations, result, *, timeout):
+        self.acquire(len(operations))
+        barrier = threading.Barrier(len(operations), timeout=timeout)
+
+        def run(operation):
+            barrier.wait()
+            return self.reserved(lambda: result(operation))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(operations)) as pool:
+            return list(pool.map(run, operations))
 
 
 def check(condition, message):
@@ -142,15 +159,7 @@ def signature_profile(endpoints, credentials, bucket, admission):
 
 
 def synchronized(operations, admission):
-    admission.acquire(len(operations))
-    barrier = threading.Barrier(len(operations), timeout=30)
-
-    def run(operation):
-        barrier.wait()
-        return admission.reserved(operation)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(operations)) as pool:
-        return list(pool.map(run, operations))
+    return admission.synchronized(operations, status, timeout=30)
 
 
 def main():
@@ -163,8 +172,7 @@ def main():
         config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
                       retries={"total_max_attempts": 1}, max_pool_connections=64,
                       connect_timeout=5, read_timeout=60)) for endpoint in endpoints]
-    for client in clients:
-        client.meta.events.register("before-call.s3", admission.acquire)
+    admission.attach(clients)
     bucket = "hardening-p1-" + uuid.uuid4().hex[:18]
     clients[0].create_bucket(Bucket=bucket)
     checks = []

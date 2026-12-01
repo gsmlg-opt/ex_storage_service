@@ -253,6 +253,26 @@ class Phase1StatusDiagnosticsTest(unittest.TestCase):
 
 
 class Phase1AdmissionTest(unittest.TestCase):
+    def test_later_profiles_refill_before_using_the_same_server_bucket(self):
+        clock = VirtualClock()
+        server = ProductionContract(clock)
+        server.allowance = 0.0
+
+        with patch("time.monotonic", clock.monotonic), patch("time.sleep", clock.sleep):
+            for profile in ("versions-lists", "tag-cors", "multipart", "multipart-races"):
+                started = clock.monotonic()
+                admission = fixture.Admission(initial_tokens=0)
+                admission.acquire()
+                self.assertGreaterEqual(clock.monotonic() - started, 0.099)
+                server.consume(profile)
+
+                for _ in range(32):
+                    admission.acquire()
+                    server.consume(profile)
+
+        self.assertEqual(4 * 33, len(server.requests))
+        self.assertEqual([], server.slowdown_operations)
+
     def run_fixture(self, endpoints=1):
         clock = VirtualClock()
         server = ProductionContract(clock)

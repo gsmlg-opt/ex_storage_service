@@ -15,6 +15,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from cluster_iam_hardening import control
+from s3_hardening_phase1 import Admission
 
 
 def check(condition, message):
@@ -141,6 +142,7 @@ def main():
         aws_secret_access_key=os.environ["E2E_SECRET_ACCESS_KEY"], region_name="us-east-1",
         config=Config(signature_version="s3v4", retries={"max_attempts": 0},
                       s3={"addressing_style": "path"})) for endpoint in endpoints]
+    Admission(initial_tokens=0).attach(clients)
     a, b = clients[0], clients[-1]
     bucket = "hardening-multipart-" + uuid.uuid4().hex[:16]
     a.create_bucket(Bucket=bucket)
