@@ -21,6 +21,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from hardening_ports import free_port
+from mirror_admin import check_admin_portals
 
 
 NODE_IDS = ("a", "b")
@@ -40,12 +41,17 @@ class MirrorPair:
         self.release_bin = release_bin
         self.run_id = secrets.token_hex(6)
         self.names = {node: f"ess_mirror_{self.run_id}_{node}@127.0.0.1" for node in NODE_IDS}
-        self.ports = {node: {"s3": free_port(), "internal": free_port()} for node in NODE_IDS}
+        self.ports = {
+            node: {"s3": free_port(), "internal": free_port(), "admin": free_port()}
+            for node in NODE_IDS
+        }
         self.processes = {}
         self.release_tmp_dirs = []
         self.cookie = secrets.token_hex(24)
         self.master_key = secrets.token_hex(32)
         self.internal_secret = secrets.token_hex(32)
+        self.admin_password = secrets.token_hex(24)
+        self.secret_key_base = secrets.token_hex(32)
         self.access_key = f"AKIA{secrets.token_hex(8).upper()}"
         self.secret_key = secrets.token_hex(20)
         self.env = {
@@ -60,6 +66,9 @@ class MirrorPair:
 
     def internal_endpoint(self, node):
         return f"http://127.0.0.1:{self.ports[node]['internal']}"
+
+    def admin_endpoint(self, node):
+        return f"http://127.0.0.1:{self.ports[node]['admin']}"
 
     def client(self, node):
         return boto3.client(
@@ -87,7 +96,10 @@ class MirrorPair:
             ESS_CLUSTER_MEMBERS=members, ESS_CLUSTER_BOOTSTRAP=str(bootstrap).lower(),
             ESS_CONCORD_COMMAND_VERSION="1",
             ESS_PUBLIC_S3_ENABLED="true", ESS_CLUSTER_DATA_PLANE_ENABLED="true",
-            ESS_WEB_ENABLED="false", ESS_S3_AUTH_ENABLED="true",
+            ESS_WEB_ENABLED="true", ESS_S3_AUTH_ENABLED="true",
+            ESS_ADMIN_PORT=str(self.ports[node]["admin"]), PHX_HOST="127.0.0.1",
+            ESS_ADMIN_PASSWORD_HASH=hashlib.sha256(self.admin_password.encode()).hexdigest(),
+            SECRET_KEY_BASE=self.secret_key_base,
             ESS_INTERNAL_PORT=str(internal_port), ESS_S3_PORT=str(self.ports[node]["s3"]),
             ESS_INTERNAL_BIND="127.0.0.1",
             ESS_INTERNAL_ADVERTISED_URL=self.internal_endpoint(node),
@@ -344,6 +356,8 @@ def exercise(pair):
     pair.start("b", bootstrap=True)
     pair.wait_ready(*NODE_IDS)
     pair.wait_mirrored(leader="a")
+    check_admin_portals(pair, NODE_IDS, require)
+    pair.event("admin_portals_consistent", nodes=NODE_IDS)
     pair.seed("a")
     a, b = (pair.client(node) for node in NODE_IDS)
     plain = f"mirror-plain-{pair.run_id}"

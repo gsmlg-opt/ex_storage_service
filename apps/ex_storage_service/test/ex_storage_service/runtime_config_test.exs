@@ -1,6 +1,8 @@
 defmodule ExStorageService.RuntimeConfigTest do
   use ExUnit.Case, async: true
 
+  alias ExStorageService.InstanceConfig
+
   @runtime Path.expand("../../../../config/runtime.exs", __DIR__)
   @reader """
   [path, encoded_env] = System.argv()
@@ -81,6 +83,30 @@ defmodule ExStorageService.RuntimeConfigTest do
     assert message =~ "two distinct ordered"
   end
 
+  test "admin listener stays opt-in in mirror mode and disabled in the three-voter cluster" do
+    options = %{
+      "ESS_CLUSTER_MEMBERS" => "node-a=LOCAL_NODE,node-b=peer@127.0.0.1",
+      "ESS_INTERNAL_ADVERTISED_URL" => "http://127.0.0.1:9100"
+    }
+
+    assert {:ok, mirror} = read_runtime("mirror", nil, options)
+    refute mirror[:ex_storage_service_web][:enabled]
+
+    assert {:ok, mirror} =
+             read_runtime("mirror", nil, Map.put(options, "ESS_WEB_ENABLED", "true"))
+
+    assert mirror[:ex_storage_service_web][:enabled]
+
+    assert {:ok, %InstanceConfig{mode: :mirror, web_enabled: true}} =
+             InstanceConfig.new(mirror[:ex_storage_service][:instance_config])
+
+    assert {:ok, cluster} = read_runtime("cluster", nil, %{"ESS_WEB_ENABLED" => "true"})
+
+    assert {:error,
+            "cluster mode keeps the web listener disabled until the data plane is complete"} =
+             InstanceConfig.new(cluster[:ex_storage_service][:instance_config])
+  end
+
   @tag :tmp_dir
   test "a metadata directory cannot silently switch between mirror and VSR", %{tmp_dir: root} do
     env = %{"ESS_METADATA_ROOT" => root}
@@ -99,7 +125,6 @@ defmodule ExStorageService.RuntimeConfigTest do
       "ESS_MODE" => mode,
       "ESS_AUTO_START" => "false",
       "ESS_DATA_ROOT" => "/tmp/ess-runtime-config-reader-only",
-      "ESS_WEB_ENABLED" => "false",
       "ESS_PUBLIC_S3_ENABLED" => "false",
       "ESS_CLUSTER_NAME" => "runtime-config-test",
       "ESS_NODE_ID" => "node-a",

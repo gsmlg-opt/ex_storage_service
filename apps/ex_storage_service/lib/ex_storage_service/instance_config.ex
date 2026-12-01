@@ -442,6 +442,9 @@ defmodule ExStorageService.InstanceConfig do
     end
   end
 
+  defp validate_storage_mode(%__MODULE__{mode: :cluster, web_enabled: true}),
+    do: {:error, "cluster mode keeps the web listener disabled until the data plane is complete"}
+
   defp validate_storage_mode(%__MODULE__{mode: :cluster} = config), do: validate_cluster(config)
 
   defp validate_storage_mode(config) do
@@ -449,8 +452,7 @@ defmodule ExStorageService.InstanceConfig do
   end
 
   defp validate_cluster(config) do
-    with :ok <- require_disabled(config.web_enabled, "web listener"),
-         :ok <- validate_cluster_data_plane(config),
+    with :ok <- validate_cluster_data_plane(config),
          :ok <- validate_cluster_identity(config),
          :ok <- validate_cluster_members(config),
          :ok <- validate_cluster_seeds(config),
@@ -460,11 +462,6 @@ defmodule ExStorageService.InstanceConfig do
       {:ok, config}
     end
   end
-
-  defp require_disabled(false, _feature), do: :ok
-
-  defp require_disabled(true, feature),
-    do: {:error, "cluster mode keeps the #{feature} disabled until the data plane is complete"}
 
   defp validate_cluster_data_plane(%__MODULE__{node_role: :metadata} = config) do
     if config.public_s3_enabled or config.cluster_data_plane_enabled,
