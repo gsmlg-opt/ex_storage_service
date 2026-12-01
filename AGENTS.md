@@ -466,7 +466,10 @@ enforces decoded object size.
   historical `cli-v0.6.8` download links; never create new CLI-prefixed tags.
   Automatic image builds publish an amd64/arm64 index at `edge` and the source-SHA
   tag. Releases verify native images and a mixed-architecture mirror before
-  publishing a version index and promoting `latest`.
+  publishing a version index and promoting `latest`. Set
+  `MDEX_NATIVE_USE_LEGACY_ARTIFACTS=true` in the image builder so the packaged
+  MDEx GNU amd64 NIF runs on NAS CPUs without AVX/FMA. ARM64 uses its native
+  artifact.
   Require fresh standalone installation, escript assets, and real artifact execution
   before publishing. A workflow success alone is insufficient proof.
 

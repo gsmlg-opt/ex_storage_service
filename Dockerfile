@@ -59,6 +59,10 @@ ENV ESS_BUILD_GIT_REF=$ESS_BUILD_GIT_REF \
     ESS_BUILD_GIT_SHA=$ESS_BUILD_GIT_SHA \
     ESS_BUILD_TIME=$ESS_BUILD_TIME
 
+# MDEx selects its x86 NIF at compile time. Use the published variant for CPUs
+# without AVX or FMA. The arm64 target keeps its standard artifact.
+ENV MDEX_NATIVE_USE_LEGACY_ARTIFACTS=true
+
 # Build and digest assets with Duskmoon Bundler
 # Dummy env vars satisfy runtime.exs prod guards during the build step only.
 # Real values must be provided at container runtime by the operator.

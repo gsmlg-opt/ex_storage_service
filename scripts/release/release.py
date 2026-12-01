@@ -230,6 +230,25 @@ def smoke(image, version, source, path):
             raise RuntimeError("Image build identity differs from the validated source")
         if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", build["build_time"]):
             raise RuntimeError("Image has no UTC build-start timestamp")
+        # Exercise the NIF and verify which artifact the release actually loads.
+        expression = r'''
+        "<h1>ESS release smoke</h1>" = MDEx.to_html!("# ESS release smoke")
+        [artifact] = Regex.run(~r{/(libmdex_native_nif-\S+\.so)\s}, File.read!("/proc/self/maps"),
+                               capture: :all_but_first)
+        system = List.to_string(:erlang.system_info(:system_architecture))
+        expected =
+          cond do
+            String.starts_with?(system, "x86_64-") -> "-x86_64-unknown-linux-gnu--legacy_cpu.so"
+            String.starts_with?(system, "aarch64-") -> "-aarch64-unknown-linux-gnu.so"
+          end
+        unless String.ends_with?(artifact, expected),
+          do: raise("MDEx loaded #{artifact}, expected an artifact ending in #{expected}")
+        IO.puts("ESS_MARKDOWN_NIF:" <> artifact)
+        '''
+        result = subprocess.check_output(["docker", "exec", name, "/app/bin/ess", "rpc",
+                                          expression], text=True)
+        line = next(line for line in result.splitlines() if line.startswith("ESS_MARKDOWN_NIF:"))
+        metadata["markdown_nif"] = line.removeprefix("ESS_MARKDOWN_NIF:")
         # Exercise supported read-only operator RPCs in the actual runtime image.
         expression = (
             'capacity = ExStorageService.Operations.Capacity.snapshot(); '

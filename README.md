@@ -481,6 +481,12 @@ writes using its local disk. During this period new writes have one copy.
 This mode supports hosted buckets. Cloud-cache PUT and copies to cloud-backed
 destinations retain the cluster mode restrictions.
 
+A pair may mix Linux amd64 and arm64 hosts. For x86 NAS models without AVX
+or FMA, including the Synology DS720+, use the multi-architecture image from
+v0.10.1 or later. Its builder selects MDEx's portable x86 binary with
+`MDEX_NATIVE_USE_LEGACY_ARTIFACTS=true`. Operators can pull the same version tag
+on both hosts.
+
 Example shared configuration for a pair on a private LAN:
 
 ```sh
