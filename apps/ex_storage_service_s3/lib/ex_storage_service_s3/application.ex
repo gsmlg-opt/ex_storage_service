@@ -6,7 +6,7 @@ defmodule ExStorageServiceS3.Application do
   @impl true
   def start(_type, _args) do
     opts = [strategy: :one_for_one, name: ExStorageServiceS3.Supervisor]
-    Supervisor.start_link(children(), opts)
+    Supervisor.start_link([ExStorageServiceS3.Plugs.RateLimiter.Table | children()], opts)
   end
 
   @doc false

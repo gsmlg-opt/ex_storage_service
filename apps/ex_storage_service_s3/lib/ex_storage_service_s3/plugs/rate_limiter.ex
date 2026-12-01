@@ -16,6 +16,39 @@ defmodule ExStorageServiceS3.Plugs.RateLimiter do
 
   @table :ex_storage_service_rate_limiter
 
+  defmodule Table do
+    @moduledoc false
+    use GenServer
+
+    @table :ex_storage_service_rate_limiter
+
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+    @impl true
+    def init(_opts) do
+      create_table()
+      {:ok, nil}
+    end
+
+    @impl true
+    def handle_call(:ensure_table, _from, state) do
+      create_table()
+      {:reply, @table, state}
+    end
+
+    defp create_table do
+      if :ets.whereis(@table) == :undefined do
+        :ets.new(@table, [
+          :named_table,
+          :public,
+          :set,
+          read_concurrency: true,
+          write_concurrency: true
+        ])
+      end
+    end
+  end
+
   @impl Plug
   def init(opts), do: opts
 
@@ -66,20 +99,9 @@ defmodule ExStorageServiceS3.Plugs.RateLimiter do
 
   @doc false
   def ensure_table do
-    case :ets.info(@table) do
-      :undefined ->
-        :ets.new(@table, [
-          :named_table,
-          :public,
-          :set,
-          read_concurrency: true,
-          write_concurrency: true
-        ])
-
-        @table
-
-      _ ->
-        @table
+    case :ets.whereis(@table) do
+      :undefined -> GenServer.call(Table, :ensure_table)
+      _table -> @table
     end
   end
 
