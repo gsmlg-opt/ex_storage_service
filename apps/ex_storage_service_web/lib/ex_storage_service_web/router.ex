@@ -32,6 +32,7 @@ defmodule ExStorageServiceWeb.Router do
 
     live_session :admin, on_mount: {ExStorageServiceWeb.Live.AdminAuth, :default} do
       live "/dashboard", DashboardLive
+      live "/mirror", MirrorLive
       live "/buckets", BucketLive.Index
       live "/buckets/:name", BucketLive.Show
       live "/buckets/:name/files", BucketLive.Files

@@ -46,6 +46,21 @@ pre,
   box-shadow: var(--shadow-md);
 }
 
+.ess-mirror-disconnected {
+  display: none;
+}
+
+.phx-loading .ess-mirror-disconnected {
+  display: block;
+}
+
+.phx-loading .ess-mirror-page[data-last-sample] :is(
+  .ess-mirror-readings,
+  .ess-mirror-member-readings
+) {
+  display: none;
+}
+
 .appbar .appbar-actions .appbar-action,
 .appbar .appbar-trailing > .appbar-action {
   width: auto;

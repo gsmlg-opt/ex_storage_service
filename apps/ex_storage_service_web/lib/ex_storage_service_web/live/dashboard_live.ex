@@ -2,6 +2,7 @@ defmodule ExStorageServiceWeb.DashboardLive do
   use ExStorageServiceWeb, :live_view
 
   alias ExStorageService.Metadata
+  alias ExStorageService.Operations.MirrorStatus
 
   @refresh_interval 5_000
 
@@ -15,6 +16,7 @@ defmodule ExStorageServiceWeb.DashboardLive do
     socket =
       socket
       |> assign(:page_title, "Dashboard")
+      |> assign(:mirror_enabled, MirrorStatus.enabled?())
       |> assign(:bucket_count, 0)
       |> assign(:object_count, 0)
       |> assign(:disk_usage, "0 B")
@@ -125,7 +127,9 @@ defmodule ExStorageServiceWeb.DashboardLive do
         <div class="flex items-center justify-between gap-4">
           <div>
             <h2 class="text-2xl font-semibold">Replication Queue</h2>
-            <p class="mt-1 text-sm text-on-surface-variant">Current job lifecycle state counts.</p>
+            <p class="mt-1 text-sm text-on-surface-variant">
+              Background replication jobs by status.
+            </p>
           </div>
         </div>
 
@@ -182,7 +186,29 @@ defmodule ExStorageServiceWeb.DashboardLive do
           </.dm_table>
         </article>
 
-        <article class="card card-elevated bg-surface-container-high text-on-surface">
+        <article
+          :if={@mirror_enabled}
+          class="card card-elevated bg-surface-container-high text-on-surface"
+        >
+          <div class="card-body p-5">
+            <h2 class="text-lg font-semibold">Mirror Status</h2>
+            <p class="text-sm text-on-surface-variant">
+              Check the mirror members, metadata owner, and log indexes.
+            </p>
+            <.link
+              id="mirror-overview-link"
+              navigate={~p"/mirror"}
+              class="btn btn-secondary self-start"
+            >
+              View mirror status
+            </.link>
+          </div>
+        </article>
+
+        <article
+          :if={!@mirror_enabled}
+          class="card card-elevated bg-surface-container-high text-on-surface"
+        >
           <div class="card-body p-5">
             <h2 class="text-lg font-semibold">Health Snapshot</h2>
             <div class="space-y-4">
@@ -191,7 +217,7 @@ defmodule ExStorageServiceWeb.DashboardLive do
                 <span class="font-medium text-success">Online</span>
               </div>
               <div class="flex items-center justify-between gap-4">
-                <span class="text-sm text-on-surface-variant">Replication Lag</span>
+                <span class="text-sm text-on-surface-variant">Pending replication jobs</span>
                 <span class="font-medium text-on-surface">{@replication_stats.pending}</span>
               </div>
               <div class="flex items-center justify-between gap-4">

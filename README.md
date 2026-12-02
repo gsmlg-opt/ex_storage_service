@@ -518,6 +518,12 @@ backend. During a partition, send all admin and S3 traffic to the same
 designated writer and fence the other member. Without the portal, operators
 can provision IAM through `bin/ess remote` on either paired member.
 
+Open **Mirror** from the admin dashboard or visit `/mirror` to see which node
+served the page, which node owns metadata writes, and what each member reports.
+The page refreshes automatically. The log index gap compares two separately
+sampled indexes and can change during writes. An unavailable peer has no
+current index or gap. The dashboard's replication queue counts background jobs.
+
 Start both hosts once with bootstrap enabled, then set
 `ESS_CLUSTER_BOOTSTRAP=false` for subsequent starts. Monitor
 `GET /health/ready` at each S3 address. After a failure, restart the missing

@@ -3,8 +3,12 @@
 from html.parser import HTMLParser
 import http.cookiejar
 import json
+import time
 import urllib.parse
 import urllib.request
+
+
+MIRROR_PATH = "/mirror"
 
 
 class Page(HTMLParser):
@@ -54,7 +58,15 @@ class Portal:
         self.require(path == "/dashboard", "mirror admin sign-in failed")
 
     def submit(self, path, event, form=None):
-        _, html = self.request(path)
+        endpoint, headers, topic, _rendered = self.open_live(path)
+        event_data = dict(type="click", event=event, value={})
+        if form is not None:
+            event_data.update(type="form", value=urllib.parse.urlencode(form))
+        self.push(endpoint, headers, ["1", "2", topic, "event", event_data])
+
+    def open_live(self, path):
+        actual_path, html = self.request(path)
+        self.require(actual_path == path, f"unexpected redirect for authenticated {path}")
         page = Page(html)
         self.require(page.live and page.csrf, "admin page is missing its LiveView session")
         query = urllib.parse.urlencode(dict(vsn="2.0.0", _csrf_token=page.csrf))
@@ -68,20 +80,66 @@ class Portal:
         topic = "lv:" + page.live["id"]
         join = dict(url=self.origin + path, session=page.live["data-phx-session"],
                     static=page.live["data-phx-static"], params={"_csrf_token": page.csrf, "_mounts": 0})
-        self.push(endpoint, headers, ["1", "1", topic, "phx_join", join])
-        event_data = dict(type="click", event=event, value={})
-        if form is not None:
-            event_data.update(type="form", value=urllib.parse.urlencode(form))
-        self.push(endpoint, headers, ["1", "2", topic, "event", event_data])
+        reply, messages = self.push(endpoint, headers, ["1", "1", topic, "phx_join", join])
+        initial = [reply["rendered"], *rendered_diffs(messages, topic)]
+        return endpoint, headers, topic, initial
 
     def push(self, endpoint, headers, frame):
         _, body = self.request(endpoint, json.dumps(frame).encode(),
                                dict(headers, **{"content-type": "application/x-ndjson"}))
         self.require(json.loads(body).get("status") == 200, "admin LiveView push failed")
+        messages = self.poll(endpoint, headers)
+        reply = next((message[4] for message in messages
+                      if message[:4] == frame[:3] + ["phx_reply"]), None)
+        self.require(reply and reply.get("status") == "ok",
+                     "admin LiveView did not acknowledge the action")
+        return reply["response"], messages
+
+    def poll(self, endpoint, headers):
         _, body = self.request(endpoint, headers=headers)
-        messages = [json.loads(message) for message in json.loads(body).get("messages", [])]
-        self.require(any(message[:4] == frame[:3] + ["phx_reply"] and message[4].get("status") == "ok"
-                         for message in messages), "admin LiveView did not acknowledge the action")
+        envelope = json.loads(body)
+        self.require(envelope.get("status") in (200, 204), "admin LiveView long poll disconnected")
+        return [json.loads(message) for message in envelope.get("messages", [])]
+
+
+def rendered_values(rendered):
+    """Collect dynamic text from a LiveView render or diff, excluding static HTML."""
+    if isinstance(rendered, str):
+        yield rendered.strip()
+    elif isinstance(rendered, dict):
+        for key, value in rendered.items():
+            if key != "s":
+                yield from rendered_values(value)
+    elif isinstance(rendered, list):
+        for value in rendered:
+            yield from rendered_values(value)
+
+
+def rendered_diffs(messages, topic):
+    return (message[4] for message in messages if message[2:4] == [topic, "diff"])
+
+
+def wait_for_mirror_update(portal, live, timeout, *expected, initial=False):
+    endpoint, headers, topic, rendered = live
+    expected = set(expected)
+    observed = set(rendered_values(rendered)) if initial else set()
+    deadline = time.monotonic() + timeout
+    while not expected.issubset(observed):
+        portal.require(time.monotonic() < deadline,
+                       f"mirror LiveView did not receive expected values {sorted(expected - observed)}")
+        # The browser gets the same unsolicited diff. This connection sends no refresh events.
+        for diff in rendered_diffs(portal.poll(endpoint, headers), topic):
+            observed.update(rendered_values(diff))
+
+
+def open_mirror_status(pair, node, require):
+    portal = Portal(pair.admin_endpoint(node), require)
+    require(portal.request(MIRROR_PATH)[0] == "/login", "anonymous mirror status was not protected")
+    portal.login(pair.admin_password)
+    live = portal.open_live(MIRROR_PATH)
+    wait_for_mirror_update(portal, live, pair.timeout, "Mirrored", "Reachable",
+                           *pair.names.values(), initial=True)
+    return portal, live
 
 
 def check_admin_portals(pair, nodes, require):

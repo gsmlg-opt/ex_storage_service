@@ -31,6 +31,9 @@
           <.dm_left_menu_group active={active_nav}>
             <:title>Storage Service</:title>
             <:menu id="dashboard" to={~p"/dashboard"}>Dashboard</:menu>
+            <:menu :if={MirrorStatus.enabled?()} id="mirror" to={~p"/mirror"}>
+              Mirror Status
+            </:menu>
             <:menu id="buckets" to={~p"/buckets"}>Buckets</:menu>
             <:menu id="users" to={~p"/users"}>Users</:menu>
             <:menu id="policies" to={~p"/policies"}>Policies</:menu>

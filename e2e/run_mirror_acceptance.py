@@ -21,7 +21,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from hardening_ports import free_port
-from mirror_admin import check_admin_portals
+from mirror_admin import check_admin_portals, open_mirror_status, wait_for_mirror_update
 
 
 NODE_IDS = ("a", "b")
@@ -358,6 +358,7 @@ def exercise(pair):
     pair.wait_mirrored(leader="a")
     check_admin_portals(pair, NODE_IDS, require)
     pair.event("admin_portals_consistent", nodes=NODE_IDS)
+    open_mirror_status(pair, "b", require)
     pair.seed("a")
     a, b = (pair.client(node) for node in NODE_IDS)
     plain = f"mirror-plain-{pair.run_id}"
@@ -440,27 +441,38 @@ def exercise(pair):
     pair.wait_mirrored(leader="b")
     pair.wait_repair("a", changed, offline, next_version, composed)
     pair.event("repaired", node="a")
-    pair.stop("b", crash=True)
-    pair.wait_ready("a")
-    for key, payload in [("replace", changed), ("offline-b", offline), ("multipart", composed), ("last", last)]:
-        require(get(a, plain, key) == payload, f"a did not recover {key}")
-    assert_missing(a, plain, "remove")
-    assert_missing(a, plain, "stale-write")
-    assert_missing(a, history, "purge", VersionId=removed)
-    assert_missing(a, history, "revision")
-    require(get(a, history, "revision", VersionId=first) == original, "original version did not survive")
-    require(get(a, history, "revision", VersionId=second) == next_version, "new version did not recover")
-    markers = a.list_object_versions(Bucket=history, Prefix="revision")["DeleteMarkers"]
-    require(any(entry["VersionId"] == marker["VersionId"] and entry["IsLatest"] for entry in markers),
-            "degraded delete marker was not recovered as the current version")
+    portal, mirror_view = open_mirror_status(pair, "a", require)
+    # Continuously poll the same authenticated LiveView across the lifecycle changes.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        degraded = executor.submit(wait_for_mirror_update, portal, mirror_view, pair.timeout,
+                                   "Degraded", "Unreachable", pair.names["a"])
+        pair.stop("b", crash=True)
+        degraded.result()
+        pair.event("admin_mirror_degraded", observer="a")
+        rejoined = executor.submit(wait_for_mirror_update, portal, mirror_view, pair.timeout,
+                                   "Mirrored", "Reachable")
+        pair.wait_ready("a")
+        for key, payload in [("replace", changed), ("offline-b", offline), ("multipart", composed), ("last", last)]:
+            require(get(a, plain, key) == payload, f"a did not recover {key}")
+        assert_missing(a, plain, "remove")
+        assert_missing(a, plain, "stale-write")
+        assert_missing(a, history, "purge", VersionId=removed)
+        assert_missing(a, history, "revision")
+        require(get(a, history, "revision", VersionId=first) == original, "original version did not survive")
+        require(get(a, history, "revision", VersionId=second) == next_version, "new version did not recover")
+        markers = a.list_object_versions(Bucket=history, Prefix="revision")["DeleteMarkers"]
+        require(any(entry["VersionId"] == marker["VersionId"] and entry["IsLatest"] for entry in markers),
+                "degraded delete marker was not recovered as the current version")
 
-    offline_a = b"new object while only a survived"
-    put(a, plain, "offline-a", offline_a)
-    a.delete_object(Bucket=plain, Key="offline-b")
-    pair.event("degraded_writes", survivor="a")
-    pair.start("b")
-    pair.wait_ready(*NODE_IDS)
-    pair.wait_mirrored(leader="a")
+        offline_a = b"new object while only a survived"
+        put(a, plain, "offline-a", offline_a)
+        a.delete_object(Bucket=plain, Key="offline-b")
+        pair.event("degraded_writes", survivor="a")
+        pair.start("b")
+        pair.wait_ready(*NODE_IDS)
+        pair.wait_mirrored(leader="a")
+        rejoined.result()
+        pair.event("admin_mirror_rejoined", observer="a")
     pair.wait_repair("b", offline_a)
     pair.event("repaired", node="b")
     resumed = b"new synchronous write after full repair"

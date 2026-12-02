@@ -8,6 +8,8 @@ defmodule ExStorageServiceWeb.Layouts do
   """
   use ExStorageServiceWeb, :html
 
+  alias ExStorageService.Operations.MirrorStatus
+
   @build_info Application.compile_env(:ex_storage_service_web, :build_info)
   @build_time @build_info[:build_time] ||
                 DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
@@ -71,6 +73,7 @@ defmodule ExStorageServiceWeb.Layouts do
   def active_nav_id(page_title) when is_binary(page_title) do
     cond do
       page_title == "Dashboard" -> "dashboard"
+      page_title == "Mirror Status" -> "mirror"
       String.starts_with?(page_title, "Bucket") -> "buckets"
       String.starts_with?(page_title, "User") -> "users"
       String.starts_with?(page_title, "Polic") -> "policies"
