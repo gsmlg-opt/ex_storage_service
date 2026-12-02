@@ -91,7 +91,7 @@ defmodule ExStorageServiceCli.S3Client do
              request.body || "",
              request.headers
            ) do
-      if resp.status in [200, 204], do: :ok, else: {:error, parse_error(resp)}
+      if resp.status in [200, 201, 204], do: :ok, else: {:error, parse_error(resp)}
     end
   end
 

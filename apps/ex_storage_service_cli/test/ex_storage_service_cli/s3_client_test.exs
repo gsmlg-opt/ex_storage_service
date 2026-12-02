@@ -143,6 +143,13 @@ defmodule ExStorageServiceCli.S3ClientTest do
     assert {:ok, %{"status" => "ok"}} = S3Client.health(client)
   end
 
+  test "bucket creation accepts provider success responses including ESS Created" do
+    for status <- [200, 201, 204] do
+      assert :ok = S3Client.create_bucket(serve(status, [], ""), "bucket")
+      assert_receive {:request, "PUT", "/bucket", _headers, ""}
+    end
+  end
+
   test "S3 errors retain their code, message, and status" do
     client =
       serve(403, [], "<Error><Code>AccessDenied</Code><Message>Denied</Message></Error>")

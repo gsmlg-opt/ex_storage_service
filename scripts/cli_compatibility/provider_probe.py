@@ -135,7 +135,7 @@ class Probe:
                 command = (["escript", self.args.aws] if self.args.reference_is_ess else [self.args.aws]) + ["--endpoint-url", endpoint, "--region", "us-east-1", "--no-cli-pager"]
             elif native:
                 command = ["escript", self.args.ess, "--service", "ess" if name == "ess" else "s3"]
-                if arguments[0] != "cat":
+                if arguments[0] != "cat" and "--json" not in arguments:
                     command += ["--output", "json"]
             else:
                 command = ["escript", self.args.ess, "--endpoint-url", endpoint, "--region", "us-east-1", "--no-cli-pager"]
@@ -164,12 +164,30 @@ class Probe:
             if digest(source) != digest(destination):
                 raise AssertionError("Independent AWS download bytes differ")
 
+        def create_native_bucket():
+            # Exercise the legacy native --json path against ESS's real HTTP 201.
+            created = call(["mb", "ess://probe/" + bucket, "--json"], native=True, check=False)
+            if created.returncode == 0:
+                owned.append(bucket)
+            listed = call(["ls", "ess://probe", "--json"], native=True)
+            present = any(row["name"] == bucket for row in json.loads(listed.stdout))
+            if present and created.returncode:
+                owned.append(bucket)
+            if created.returncode:
+                error = self.redact(created.stderr).strip()[:2000]
+                raise AssertionError(f"ess mb exited {created.returncode}: {error}; bucket present: {present}")
+            if json.loads(created.stdout) != {"status": "ok", "bucket": bucket} or not present:
+                raise AssertionError("Native ess mb success JSON and ess ls bucket inventory disagree")
+
         try:
-            api("create-bucket", "--bucket", bucket)
-            owned.append(bucket)
+            call(["alias", "set", "probe", endpoint, "--provider", "environment"], native=True)
+            if name == "ess":
+                create_native_bucket()
+            else:
+                api("create-bucket", "--bucket", bucket)
+                owned.append(bucket)
             api("create-bucket", "--bucket", configuration_bucket)
             owned.append(configuration_bucket)
-            call(["alias", "set", "probe", endpoint, "--provider", "environment"], native=True)
             report["checks"].append("authenticated create-bucket and environment alias")
             raw = bytes(range(256)) * 257
             for encoding, body in [("binary", raw), ("gzip", gzip.compress(raw, mtime=0)), ("deflate", zlib.compress(raw))]:
