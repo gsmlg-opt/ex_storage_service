@@ -183,8 +183,11 @@ For each logical mutation:
 
 1. Read the current bucket and root with linearizable exact reads. Reject a
    mismatched generation, unknown schema, missing root, or non-ready state.
-2. Plan tree changes from the observed exact records. Include root and observed
-   node revision comparisons plus absence comparisons for new IDs. Preserve
+2. Plan tree changes from the observed exact records. Compare the bucket's
+   listing descriptor revision and check absence for each new node ID. Every
+   node mutation advances that descriptor in the same transaction, including
+   changes that retain the same root node IDs. This fences the traversed path
+   within Concord's comparison limit regardless of tree depth. Preserve
    every existing precondition, source-identity, version-policy, upload token,
    bucket, intent, replica, and outbox comparison.
 3. Append tree puts/deletes and the updated root to the same success branch as

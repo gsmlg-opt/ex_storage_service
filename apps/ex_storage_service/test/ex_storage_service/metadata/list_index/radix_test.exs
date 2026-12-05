@@ -85,6 +85,22 @@ defmodule ExStorageService.Metadata.ListIndex.RadixTest do
     end
   end
 
+  test "descriptor-fenced plans guard new node IDs at any tree depth" do
+    keys = for depth <- 1..36, do: String.duplicate("_", depth) <> "x"
+    {store, root} = build(keys)
+    assert {:ok, state} = Radix.put(planner(store, root), String.duplicate("_", 37) <> "x", %{})
+    ops = Radix.operations(state, :descriptor)
+
+    new_keys = for {:put, key, _, _} <- ops.success, not Map.has_key?(store, key), do: key
+    assert length(new_keys) == 2
+    assert ops.compare == Enum.map(new_keys, &{:exists, &1, :==, false})
+    assert comparisons_match?(ops.compare, store)
+
+    for key <- new_keys do
+      refute comparisons_match?(ops.compare, Map.put(store, key, %{mod_revision: 1}))
+    end
+  end
+
   test "deep chains collapse after deletion rather than leaving empty or unary paths" do
     keys = for length <- 1..128, do: String.duplicate("a", length)
     {store, root} = build(keys)

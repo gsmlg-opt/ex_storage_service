@@ -40,7 +40,7 @@ defmodule ExStorageService.Metadata.ListIndex.Multipart do
            reduce(ids, initial, fn id, state ->
              plan_upload(backend, bucket, root, id, changes, state, opts)
            end) do
-      upload_ops = Radix.operations(planned.tree)
+      upload_ops = Radix.operations(planned.tree, :descriptor)
       metadata_operations = decorate(operations, planned.replacements)
 
       {:ok,
@@ -205,7 +205,7 @@ defmodule ExStorageService.Metadata.ListIndex.Multipart do
                         do: Radix.put(tree, Codec.part(number), summary)
                end
              end) do
-        operations = Radix.operations(tree)
+        operations = Radix.operations(tree, :descriptor)
 
         updated = %{
           upload

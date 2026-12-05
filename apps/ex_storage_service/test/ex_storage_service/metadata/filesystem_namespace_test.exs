@@ -1,13 +1,14 @@
 defmodule ExStorageService.Metadata.FilesystemNamespaceTest do
   use ExUnit.Case, async: false
 
-  alias ExStorageService.Metadata
   alias ExStorageService.CloudCache.Config, as: Gateway
   alias ExStorageService.Metadata.{BucketConfig, FilesystemNamespace, Keys, ObjectCommit}
   alias ExStorageService.Metadata.Backend.Concord, as: Backend
+  alias ExStorageService.Storage.{Versioning, VersionListing}
+  alias ExStorageService.{Metadata, ObjectService}
 
   # Pause independently prepared transactions immediately before the real
-  # Concord commit. Both writers must have observed the empty namespace.
+  # Concord commit so tests can release competing plans in a controlled order.
   defmodule BarrierBackend do
     defdelegate get(key, opts), to: Backend
     defdelegate resolve_operation(key, opts), to: Backend
@@ -242,6 +243,76 @@ defmodule ExStorageService.Metadata.FilesystemNamespaceTest do
     assert {:ok, %{keys: [{^winner, _}]}} = Metadata.list_objects(ctx.bucket)
     assert :ok = FilesystemNamespace.validate(ctx.bucket)
     assert {:ok, nil} = Backend.get(Keys.object_head(ctx.bucket, loser))
+  end
+
+  test "deep shared prefixes allow concurrent object publication with complete listings", %{
+    bucket: bucket
+  } do
+    assert :ok = FilesystemNamespace.enable(bucket)
+    assert :ok = Versioning.set_versioning(bucket, :enabled)
+
+    keys = for length <- 1..37, do: "files/" <> String.duplicate("_", length) <> "x.jpg"
+    {created, keys} = List.pop_at(keys, -1)
+    updated = List.last(keys)
+
+    initial_versions =
+      Map.new(keys, fn key ->
+        assert {:ok, %{version_id: id}} = ObjectService.put(bucket, key, key, "text/plain", %{})
+        {key, id}
+      end)
+
+    coordinator = self()
+
+    [overwrite, insert] =
+      for {key, body} <- [{updated, "updated"}, {created, "created"}] do
+        Task.async(fn ->
+          ObjectService.put(bucket, key, body, "text/plain", %{},
+            metadata_opts: [backend: BarrierBackend],
+            faults: [
+              metadata_commit: fn ->
+                Process.put(:namespace_commit_barrier, coordinator)
+                :ok
+              end
+            ]
+          )
+        end)
+      end
+
+    overwrite_pid = overwrite.pid
+    insert_pid = insert.pid
+    assert_receive {:namespace_prepared, ^overwrite_pid}, 10_000
+    assert_receive {:namespace_prepared, ^insert_pid}, 10_000
+    assert {:error, :object_not_found} = ObjectService.head(bucket, created)
+
+    send(overwrite_pid, :publish)
+    assert {:ok, %{version_id: updated_id}} = Task.await(overwrite, 30_000)
+    send(insert_pid, :publish)
+    assert {:ok, %{version_id: created_id}} = Task.await(insert, 30_000)
+
+    child = created <> "/child.txt"
+
+    assert {:error, {:filesystem_namespace_conflicts, _}} =
+             ObjectService.put(bucket, child, "blocked", "text/plain", %{})
+
+    assert {:error, :object_not_found} = ObjectService.head(bucket, child)
+    assert :ok = FilesystemNamespace.validate(bucket)
+
+    current = initial_versions |> Map.put(updated, updated_id) |> Map.put(created, created_id)
+    assert {:ok, %{keys: listed, is_truncated: false}} = Metadata.list_objects(bucket)
+
+    assert Enum.map(listed, fn {key, version} -> {key, version.version_id} end) ==
+             Enum.sort(current)
+
+    assert {:ok, %{entries: history, is_truncated: false}} = VersionListing.list(bucket)
+
+    expected =
+      [
+        {updated, Map.fetch!(initial_versions, updated), false}
+        | Enum.map(current, fn {key, id} -> {key, id, true} end)
+      ]
+
+    assert Enum.sort(Enum.map(history, &{&1.key, &1.version_id, &1.is_latest})) ==
+             Enum.sort(expected)
   end
 
   defp put(bucket, key, opts \\ []) do

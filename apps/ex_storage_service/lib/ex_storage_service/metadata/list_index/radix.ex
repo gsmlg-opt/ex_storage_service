@@ -58,8 +58,15 @@ defmodule ExStorageService.Metadata.ListIndex.Radix do
     end
   end
 
-  @doc "Deduplicated backend transaction operations, plus descriptor/count changes."
-  def operations(%__MODULE__{} = state) do
+  @doc """
+  Deduplicated backend transaction operations, plus descriptor/count changes.
+
+  By default every observed node is compared. Use `:descriptor` when all writers
+  compare and advance the tree's descriptor revision in the same transaction
+  as their node writes. That revision guards every existing node on the path.
+  Fresh random IDs still require individual absence checks.
+  """
+  def operations(%__MODULE__{} = state, fence \\ :nodes) when fence in [:nodes, :descriptor] do
     compare =
       state.originals
       |> Enum.sort_by(&elem(&1, 0))
@@ -72,8 +79,11 @@ defmodule ExStorageService.Metadata.ListIndex.Radix do
               do: [],
               else: [{:exists, key, :==, false}]
 
-          %{mod_revision: revision} ->
+          %{mod_revision: revision} when fence == :nodes ->
             [{:mod_revision, key, :==, revision}]
+
+          %{mod_revision: _} ->
+            []
         end
       end)
 

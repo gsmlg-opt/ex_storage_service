@@ -163,6 +163,71 @@ defmodule ExStorageServiceS3.SdkInteropTest do
     assert {:ok, %{body: "before"}} = S3.get_object(s3, bucket, "a")
   end
 
+  test "signed PUT, COPY and multipart publish deeply branched filesystem keys", %{
+    s3: s3,
+    bucket: bucket
+  } do
+    assert :ok = FilesystemNamespace.enable(bucket, directories: ["files"])
+    assert :ok = Versioning.set_versioning(bucket, :enabled)
+
+    keys = for depth <- 1..38, do: "files/" <> String.duplicate("_", depth) <> "x.jpg"
+    {put_keys, [copy_key, multipart_key]} = Enum.split(keys, 36)
+
+    payloads =
+      Map.new(put_keys, fn key ->
+        body = <<0, 255>> <> key
+
+        assert {:ok, %{status: 200}} =
+                 S3.put_object(s3, bucket, key, body, %{"IfNoneMatch" => "*"})
+
+        {key, body}
+      end)
+
+    source_key = hd(put_keys)
+
+    assert {:ok, %{status: 200}} =
+             S3.copy_object(s3, bucket, copy_key, %{
+               "CopySource" => %{"Bucket" => bucket, "Key" => source_key}
+             })
+
+    multipart_body = <<255, 0>> <> multipart_key
+    assert {:ok, %{"UploadId" => upload}} = S3.create_multipart_upload(s3, bucket, multipart_key)
+
+    assert {:ok, %{etag: etag}} =
+             S3.upload_part(s3, bucket, multipart_key, upload, 1, multipart_body)
+
+    assert {:ok, %{status: 200}} =
+             S3.complete_multipart_upload(s3, bucket, multipart_key, upload, [{1, etag}])
+
+    assert {:ok, %{"Contents" => current}} =
+             S3.list_objects_v2(s3, bucket, %{"Prefix" => "files/"})
+
+    assert {:ok, %{"Versions" => versions}} =
+             S3.call(s3, "ListObjectVersions", %{"Bucket" => bucket, "Prefix" => "files/"})
+
+    assert Enum.map(current, & &1["Key"]) == Enum.sort(keys)
+    assert Enum.map(versions, & &1["Key"]) == Enum.sort(keys)
+
+    payloads =
+      Map.merge(payloads, %{
+        copy_key => Map.fetch!(payloads, source_key),
+        multipart_key => multipart_body
+      })
+
+    for entry <- versions do
+      assert %{"Key" => key, "VersionId" => version, "IsLatest" => true} = entry
+      expected_sha256 = :crypto.hash(:sha256, Map.fetch!(payloads, key))
+      assert {:ok, %{status: 200, body: body}} = S3.get_object(s3, bucket, key)
+
+      assert {:ok, %{status: 200, body: ^body}} =
+               S3.get_object(s3, bucket, key, %{"VersionId" => version})
+
+      assert :crypto.hash(:sha256, body) == expected_sha256, "digest mismatch for #{key}"
+    end
+
+    assert :ok = FilesystemNamespace.validate(bucket)
+  end
+
   test "conditional writes, reads, copies and deletes", %{s3: s3, bucket: bucket} do
     assert {:ok, %{etag: etag}} =
              ExStorageServiceSdk.put_object(s3, bucket, "cond", "v1", %{"IfNoneMatch" => "*"})

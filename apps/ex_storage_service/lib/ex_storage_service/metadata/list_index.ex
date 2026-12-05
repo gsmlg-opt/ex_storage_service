@@ -103,8 +103,8 @@ defmodule ExStorageService.Metadata.ListIndex do
              opts
            ) do
       root = record.value
-      current = Radix.operations(planned.current)
-      versions = Radix.operations(planned.versions)
+      current = Radix.operations(planned.current, :descriptor)
+      versions = Radix.operations(planned.versions, :descriptor)
 
       updated = %{
         root
