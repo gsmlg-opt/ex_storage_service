@@ -3,7 +3,11 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@duskmoon-dev/core": "2.1.0",
-    "duskmoon_phoenix": "2.1.0"
+    "@duskmoon-dev/components": "2.6.1",
+    "@duskmoon-dev/core": "2.6.1",
+    "@duskmoon-dev/data-grid-core": "2.6.1",
+    "duskmoon_phoenix": "2.6.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   }
 }

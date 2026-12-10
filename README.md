@@ -307,7 +307,7 @@ Runtime services:
 | Admin portal | 4900 | Phoenix + LiveView + Gaoxy | Web dashboard and management |
 | Internal cluster transport | 9100 | Gaoxy + HMAC + optional TLS | Private data-plane between cluster data nodes (never expose publicly) |
 
-The umbrella locks all listeners to `gaoxy_http` 0.16.6. Phoenix uses
+The umbrella locks all listeners to `gaoxy_http` 0.16.8. Phoenix uses
 `Gaoxy.PhoenixAdapter` and `gaoxy_websock_adapter` for LiveView upgrades.
 Phoenix and S3 retain HTTP/1 and cleartext HTTP/2 prior-knowledge support;
 the private cluster transport uses HTTP/1.
@@ -319,7 +319,7 @@ budget for HTTP/2. Object and blob sizes remain separately bounded.
 The S3 wire-body ceiling also accounts for AWS chunk framing and trailers.
 
 Outbound HTTP clients use [`http_fetch`](https://github.com/gsmlg-dev/http_fetch)
-1.0.0-rc.21 for the SDK, CLI, cloud cache, remote inventory synchronization, webhooks,
+1.0.1 for the SDK, CLI, cloud cache, remote inventory synchronization, webhooks,
 internal cluster transport, and cross-cluster replication. Signed requests do
 not follow redirects. Cluster and replication uploads use bounded streams with
 an explicit Content-Length and upload chunks of at most 64 KiB. Cluster downloads
@@ -327,9 +327,9 @@ validate headers before
 forwarding bytes with acknowledged backpressure.
 Webhook retries remain controlled by the notification worker.
 
-The core, SDK and CLI packages require `http_fetch ~> 1.0.0-rc.18`. The coordinated
-client/engine family, including Abyss and Hell, uses RC21 without HTTP dependency
-overrides. Gaoxy 0.16.6 admits this cohort through its published requirements.
+The core, SDK and CLI packages require `http_fetch ~> 1.0.1`. Gaoxy 0.16.8's
+published requirements admit the coordinated 1.0.1 client and engine packages,
+including Abyss and Hell.
 The SDK retains `:request_timeout` for request-deadline expiry. Buffered core
 requests return failed streamed bodies as error tuples, including
 `HTTP.ResponseError`.
@@ -338,13 +338,16 @@ verification enabled, retaining custom CA, hostname/SNI and client-certificate
 support through the existing `ssl:` options. Legacy `tls_backend: :ssl` is no
 longer supported by the upstream client.
 
-Bundler 10.1.13 retains the HTTP constraint repair tracked in
+Bundler 10.1.16 retains the HTTP constraint repair tracked in
 [DuskMoon Bundler #17](https://github.com/duskmoon-dev/duskmoon-bundler/issues/17).
 Its published GNU native libraries require glibc 2.43. GNU umbrella development
 and CI therefore require Ubuntu 26.04 or a compatible newer environment; Docker
 uses Ubuntu 26.04 for both build and runtime stages. Use Bundler's published
 native libraries without forcing source builds. Standalone CLI platform acceptance
 remains separate from the web toolchain's native requirements.
+
+The admin portal aligns the DuskMoon Phoenix Hex and npm packages with
+`@duskmoon-dev/core` at 2.6.1.
 
 Storage requests set `decode_body: false` to preserve stored gzip/deflate object
 bytes and their Content-Encoding metadata. This uses the raw response support

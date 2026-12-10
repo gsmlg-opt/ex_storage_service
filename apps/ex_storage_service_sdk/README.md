@@ -22,7 +22,7 @@ end
 ```
 
 Requires Elixir 1.18+ and OTP 27+. HTTP goes through
-[`http_fetch`](https://hex.pm/packages/http_fetch) `~> 1.0.0-rc.18`.
+[`http_fetch`](https://hex.pm/packages/http_fetch) `~> 1.0.1`.
 
 ## Usage
 

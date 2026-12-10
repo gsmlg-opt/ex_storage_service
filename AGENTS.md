@@ -81,19 +81,21 @@ When executing complex tasks, the main Pi agent can emulate or spawn virtual sub
 - All outbound clients use `http_fetch`, including cluster transport and
   cross-cluster replication. Keep upload/download streams bounded, preserve
   explicit Content-Length, and disable redirects on signed requests. Require
-  `http_fetch ~> 1.0.0-rc.18` and set `decode_body: false` on storage requests
+  `http_fetch ~> 1.0.1` and set `decode_body: false` on storage requests
   to preserve Content-Encoding object bytes. Do not buffer blobs, rewrite
   headers, or re-compress objects to replace bounded raw-byte transfers.
-  Core, SDK and CLI use the coordinated HTTP 1.0.0-rc.21 client/engine family for
+  Core, SDK and CLI use the coordinated HTTP 1.0.1 client/engine family for
   true infinity, socket inactivity, request-scoped response-stream policies
   and completed fixed-length upload finalization. HTTPS clients use ExSSL;
   retain certificate verification, custom CA, hostname/SNI and mTLS behavior
   through `ssl:` options. Do not select the removed client `tls_backend: :ssl`.
-  Bundler 10.1.13 retains the duskmoon-dev/duskmoon-bundler#17 repair without HTTP
+  Bundler 10.1.16 retains the duskmoon-dev/duskmoon-bundler#17 repair without HTTP
   overrides. Its published GNU native libraries require glibc 2.43; umbrella
   Docker builds/runtimes and native CI jobs use Ubuntu 26.04. Do not force
-  native source builds to support an older GNU baseline. Gaoxy 0.16.6 admits
-  the coordinated RC21 Abyss/Hell and client packages without HTTP overrides.
+  native source builds to support an older GNU baseline. Gaoxy 0.16.8 admits
+  the coordinated Abyss/Hell and client packages without HTTP overrides. Keep
+  DuskMoon Phoenix's Hex and npm packages aligned with `@duskmoon-dev/core`
+  at 2.6.1.
   Preserve the SDK's public `:request_timeout` code for request-deadline expiry
   and handle `HTTP.ResponseError` when consuming failed response bodies.
 - Keep functions short, single-purpose, and use pattern matching in function headers rather than deeply nested `if` or `case` blocks.
@@ -410,8 +412,9 @@ enforces decoded object size.
   that direction. Duration values must resolve exactly to whole milliseconds
   within the published transport limit. AWS read timeout is socket inactivity,
   with a 60-second default and zero disabling it; connect timeout is independent.
-  Whole-request limits never substitute for either socket deadline. HTTP 0.21.13
-  supplies request-scoped network-idle and consumer-acknowledgement policies.
+  Whole-request limits never substitute for either socket deadline. The HTTP
+  client retains the request-scoped network-idle and consumer-acknowledgement
+  policies introduced in 0.21.13.
   Ordinary HTTP/1 responses use `response_stream_idle_timeout: :infinity` and
   `response_stream_ack_timeout: :infinity`; acknowledge only after bounded sink
   delivery. Socket inactivity, explicit total deadlines, cancellation and reader

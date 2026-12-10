@@ -41,9 +41,8 @@ defmodule ExStorageServiceWeb.MixProject do
       {:phoenix_live_dashboard, "~> 0.9"},
       {:jason, "~> 1.4"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
-      # This published toolchain cohort supports the coordinated HTTP 1.0 RC clients.
-      {:duskmoon_bundler, "~> 10.1.5"},
-      {:duskmoon_phoenix, "2.1.0"}
+      {:duskmoon_bundler, "~> 10.1.16"},
+      {:duskmoon_phoenix, "2.6.1"}
     ]
   end
 
