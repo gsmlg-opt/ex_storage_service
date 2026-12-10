@@ -159,28 +159,6 @@ defmodule ExStorageServiceWeb.UserLive.Index do
       <.header>
         Users
         <:subtitle>Manage IAM users</:subtitle>
-        <:actions>
-          <button
-            id="open-create-user-btn"
-            type="button"
-            class="btn btn-primary btn-sm gap-2"
-            phx-click="open_create_modal"
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-            Create User
-          </button>
-        </:actions>
       </.header>
 
       <%!-- Modal overlay --%>
@@ -263,151 +241,180 @@ defmodule ExStorageServiceWeb.UserLive.Index do
         </div>
       </div>
 
-      <%!-- User table --%>
-      <div class="mt-6 card">
-        <table class="table table-hover w-full">
-          <thead>
-            <tr>
-              <th class="text-on-surface-variant">Name</th>
-              <th class="text-on-surface-variant">ID</th>
-              <th class="text-on-surface-variant">Status</th>
-              <th class="text-on-surface-variant">Keys</th>
-              <th class="text-on-surface-variant">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <%= for user <- @users do %>
+      <section
+        id="users-grid"
+        class="data-grid table-compact table-font-13 mt-6"
+        data-grid-id="users"
+        data-pinned-actions
+        aria-label="IAM users"
+      >
+        <div class="data-grid-toolbar">
+          <p class="text-on-surface-variant" aria-live="polite">
+            {length(@users)} {if length(@users) == 1, do: "user", else: "users"}
+          </p>
+          <.dm_btn
+            id="open-create-user-btn"
+            type="button"
+            variant="primary"
+            size="sm"
+            class="gap-2"
+            phx-click="open_create_modal"
+          >
+            <.dm_mdi name="plus" class="size-4" /> Create User
+          </.dm_btn>
+        </div>
+        <div
+          class="data-grid-viewport max-h-[32rem]"
+          role="region"
+          aria-label="Users table viewport"
+          tabindex="0"
+        >
+          <table class="table table-hover min-w-[38rem]">
+            <thead>
               <tr>
-                <td>
-                  <.link
-                    navigate={~p"/users/#{user.id}"}
-                    class="text-primary hover:underline font-medium"
-                  >
-                    {user.name}
-                  </.link>
-                </td>
-                <td class="text-sm text-on-surface-variant font-mono">{user.id}</td>
-                <td>
-                  <span class={[
-                    "badge",
-                    user.status == :active && "badge-success",
-                    user.status == :suspended && "badge-error"
-                  ]}>
-                    {user.status}
-                  </span>
-                </td>
-                <td class="text-sm text-on-surface-variant">{user.key_count}</td>
-                <td>
-                  <div class="flex items-center gap-1">
-                    <%= if user.status == :active do %>
-                      <span class="tooltip">
-                        <button
-                          type="button"
-                          class="btn btn-ghost btn-circle btn-sm text-warning"
-                          phx-click="open_confirm_modal"
-                          phx-value-action="suspend"
-                          phx-value-id={user.id}
-                          aria-label="Suspend"
-                        >
-                          <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            class="w-4 h-4"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          >
-                            <circle cx="12" cy="12" r="10" />
-                            <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-                          </svg>
-                        </button>
-                        <span class="tooltip-content">Suspend</span>
-                      </span>
-                    <% else %>
-                      <span class="tooltip">
-                        <button
-                          type="button"
-                          class="btn btn-ghost btn-circle btn-sm text-success"
-                          phx-click="activate_user"
-                          phx-value-id={user.id}
-                          aria-label="Activate"
-                        >
-                          <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            class="w-4 h-4"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          >
-                            <polygon points="5 3 19 12 5 21 5 3" />
-                          </svg>
-                        </button>
-                        <span class="tooltip-content">Activate</span>
-                      </span>
-                    <% end %>
-                    <span class="tooltip">
-                      <button
-                        type="button"
-                        class="btn btn-ghost btn-error btn-circle btn-sm"
-                        phx-click="open_confirm_modal"
-                        phx-value-action="delete"
-                        phx-value-id={user.id}
-                        aria-label="Delete"
-                      >
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          class="w-4 h-4"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        >
-                          <polyline points="3 6 5 6 21 6" />
-                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                        </svg>
-                      </button>
-                      <span class="tooltip-content">Delete</span>
-                    </span>
-                  </div>
-                </td>
+                <th scope="col">Name</th>
+                <th scope="col">ID</th>
+                <th scope="col">Status</th>
+                <th scope="col" class="table-numeric">Keys</th>
+                <th scope="col" class="data-grid-actions-cell table-pin-right w-24" data-pin-edge>
+                  Actions
+                </th>
               </tr>
-            <% end %>
-          </tbody>
-        </table>
-        <%= if @users == [] do %>
-          <div class="flex flex-col items-center gap-3 px-6 py-16 text-on-surface-variant">
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="w-12 h-12 opacity-30"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-            >
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-              <circle cx="9" cy="7" r="4" />
-              <line x1="19" y1="8" x2="19" y2="14" />
-              <line x1="22" y1="11" x2="16" y2="11" />
-            </svg>
-            <p class="text-sm">No users yet.</p>
-            <button
-              id="empty-state-create-user-btn"
-              type="button"
-              class="btn btn-primary btn-sm"
-              phx-click="open_create_modal"
-            >
-              Create your first user
-            </button>
-          </div>
-        <% end %>
-      </div>
+            </thead>
+            <tbody>
+              <%= for user <- @users do %>
+                <tr>
+                  <td>
+                    <.link
+                      navigate={~p"/users/#{user.id}"}
+                      class="break-all font-medium text-primary hover:underline"
+                    >
+                      {user.name}
+                    </.link>
+                  </td>
+                  <td class="break-all font-mono text-on-surface-variant">{user.id}</td>
+                  <td>
+                    <span class={[
+                      "badge badge-sm badge-soft",
+                      user.status == :active && "badge-success",
+                      user.status == :suspended && "badge-error"
+                    ]}>
+                      {user.status}
+                    </span>
+                  </td>
+                  <td class="table-numeric text-on-surface-variant">{user.key_count}</td>
+                  <td class="data-grid-actions-cell table-pin-right" data-pin-edge>
+                    <div class="data-grid-row-actions">
+                      <%= if user.status == :active do %>
+                        <.dm_tooltip
+                          :let={trigger}
+                          id={"user-suspend-#{user.id}"}
+                          content="Suspend"
+                        >
+                          <button
+                            {trigger}
+                            type="button"
+                            class="btn btn-ghost btn-square btn-sm text-warning"
+                            phx-click="open_confirm_modal"
+                            phx-value-action="suspend"
+                            phx-value-id={user.id}
+                            aria-label={"Suspend #{user.name}"}
+                          >
+                            <svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              class="w-4 h-4"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            >
+                              <circle cx="12" cy="12" r="10" />
+                              <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
+                            </svg>
+                          </button>
+                        </.dm_tooltip>
+                      <% else %>
+                        <.dm_tooltip
+                          :let={trigger}
+                          id={"user-activate-#{user.id}"}
+                          content="Activate"
+                        >
+                          <button
+                            {trigger}
+                            type="button"
+                            class="btn btn-ghost btn-square btn-sm text-success"
+                            phx-click="activate_user"
+                            phx-value-id={user.id}
+                            aria-label={"Activate #{user.name}"}
+                          >
+                            <svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              class="w-4 h-4"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            >
+                              <polygon points="5 3 19 12 5 21 5 3" />
+                            </svg>
+                          </button>
+                        </.dm_tooltip>
+                      <% end %>
+                      <.dm_tooltip
+                        :let={trigger}
+                        id={"user-delete-#{user.id}"}
+                        content="Delete"
+                      >
+                        <button
+                          {trigger}
+                          type="button"
+                          class="btn btn-ghost btn-error btn-square btn-sm"
+                          phx-click="open_confirm_modal"
+                          phx-value-action="delete"
+                          phx-value-id={user.id}
+                          aria-label={"Delete #{user.name}"}
+                        >
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            class="w-4 h-4"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          >
+                            <polyline points="3 6 5 6 21 6" />
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                          </svg>
+                        </button>
+                      </.dm_tooltip>
+                    </div>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+
+        <div :if={@users == []} class="data-grid-state text-on-surface-variant">
+          <.dm_mdi name="account-multiple-outline" />
+          <p>No users yet.</p>
+          <.dm_btn
+            id="empty-state-create-user-btn"
+            type="button"
+            variant="primary"
+            size="sm"
+            phx-click="open_create_modal"
+          >
+            Create your first user
+          </.dm_btn>
+        </div>
+      </section>
 
       <.confirm_modal
         show={@show_confirm_modal}

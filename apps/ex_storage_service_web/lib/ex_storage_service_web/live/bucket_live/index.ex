@@ -5,12 +5,37 @@ defmodule ExStorageServiceWeb.BucketLive.Index do
   alias ExStorageService.Metadata
   alias ExStorageService.Storage.Engine
 
+  @columns [
+    %{
+      id: "name",
+      field: "name",
+      label: "Bucket name",
+      valueType: "text",
+      searchable: true,
+      filter: %{operators: ["contains", "eq"]},
+      sort: %{},
+      renderer: "bucketLink"
+    },
+    %{
+      id: "created",
+      field: "created",
+      label: "Created (UTC)",
+      valueType: "timestamp",
+      filter: %{operators: ["range", "gte", "lte"]},
+      sort: %{},
+      renderer: "utcTimestamp"
+    }
+  ]
+
   @impl true
   def mount(_params, _session, socket) do
     socket =
       socket
       |> assign(:page_title, "Buckets")
       |> assign(:buckets, [])
+      |> assign(:columns, @columns)
+      |> assign(:grid_request, nil)
+      |> assign(:grid_revision, 0)
       |> assign(:new_bucket_name, "")
       |> assign(:create_error, nil)
       |> assign(:show_create_modal, false)
@@ -24,6 +49,30 @@ defmodule ExStorageServiceWeb.BucketLive.Index do
   end
 
   @impl true
+  def handle_event(
+        "bucket_grid",
+        %{
+          "id" => "buckets-grid",
+          "type" => type,
+          "instanceId" => instance,
+          "requestId" => request_id
+        } = event,
+        socket
+      )
+      when type in ["sync", "query", "refresh"] and is_binary(instance) and is_integer(request_id) do
+    request = Map.take(event, ["id", "instanceId", "requestId"])
+    socket = assign(socket, :grid_request, request)
+
+    case type do
+      "sync" -> {:noreply, publish_buckets(socket)}
+      "refresh" -> {:noreply, load_buckets(socket)}
+      "query" -> {:noreply, socket}
+    end
+  end
+
+  # Column settings and filters belong to the client-side grid.
+  def handle_event("bucket_grid", _event, socket), do: {:noreply, socket}
+
   def handle_event("open_create_modal", _params, socket) do
     {:noreply, assign(socket, show_create_modal: true, new_bucket_name: "", create_error: nil)}
   end
@@ -218,57 +267,25 @@ defmodule ExStorageServiceWeb.BucketLive.Index do
         </div>
       </div>
 
-      <%!-- Bucket table --%>
-      <div class="mt-6 card">
-        <table class="table table-hover w-full">
-          <thead>
-            <tr>
-              <th class="text-on-surface-variant">Name</th>
-              <th class="text-on-surface-variant">Created</th>
-            </tr>
-          </thead>
-          <tbody>
-            <%= for bucket <- @buckets do %>
-              <tr>
-                <td>
-                  <.link
-                    navigate={~p"/buckets/#{bucket.name}"}
-                    class="text-primary hover:underline font-medium"
-                  >
-                    {bucket.name}
-                  </.link>
-                </td>
-                <td class="text-on-surface-variant text-sm">{bucket.creation_date}</td>
-              </tr>
-            <% end %>
-          </tbody>
-        </table>
-        <%= if @buckets == [] do %>
-          <div class="flex flex-col items-center gap-3 px-6 py-16 text-on-surface-variant">
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="w-12 h-12 opacity-30"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-            >
-              <ellipse cx="12" cy="5" rx="9" ry="3" />
-              <path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5" />
-              <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3" />
-            </svg>
-            <p class="text-sm">No buckets yet.</p>
-            <button
-              id="empty-state-create-btn"
-              type="button"
-              class="btn btn-primary btn-sm"
-              phx-click="open_create_modal"
-            >
-              Create your first bucket
-            </button>
-          </div>
-        <% end %>
-      </div>
+      <.dm_data_grid
+        id="buckets-grid"
+        event="bucket_grid"
+        label="Storage buckets"
+        class="mt-6 min-w-0"
+        columns={@columns}
+        row_id="name"
+        rows={@buckets}
+        search={%{label: "Search buckets", placeholder: "Search bucket names"}}
+        default_query={%{pageSize: 10}}
+        page_sizes={[10, 25, 50]}
+        show_total="range"
+        density="compact"
+        font_size={13}
+        refreshable
+        selectable={false}
+        row_actions={false}
+        empty_message="No buckets to display."
+      />
     </div>
     """
   end
@@ -276,11 +293,44 @@ defmodule ExStorageServiceWeb.BucketLive.Index do
   defp load_buckets(socket) do
     buckets =
       case Metadata.list_buckets() do
-        {:ok, list} -> list
-        _ -> []
+        {:ok, list} ->
+          list
+          |> Enum.map(fn bucket ->
+            %{
+              name: bucket.name,
+              created: grid_timestamp(bucket.creation_date),
+              href: ~p"/buckets/#{bucket.name}"
+            }
+          end)
+          |> Enum.sort_by(& &1.name)
+
+        _ ->
+          []
       end
 
-    assign(socket, :buckets, buckets)
+    socket |> assign(:buckets, buckets) |> publish_buckets()
+  end
+
+  defp publish_buckets(%{assigns: %{grid_request: nil}} = socket), do: socket
+
+  defp publish_buckets(socket) do
+    revision = socket.assigns.grid_revision + 1
+
+    socket
+    |> assign(:grid_revision, revision)
+    |> push_snapshot(socket.assigns.grid_request, revision, %{
+      rows: socket.assigns.buckets,
+      loading: false
+    })
+  end
+
+  defp grid_timestamp(nil), do: nil
+
+  defp grid_timestamp(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, date, _offset} -> date |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+      _ -> value
+    end
   end
 
   defp validate_nonempty(""), do: {:error, "Bucket name cannot be empty"}

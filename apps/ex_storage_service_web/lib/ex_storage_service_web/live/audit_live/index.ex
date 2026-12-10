@@ -40,63 +40,89 @@ defmodule ExStorageServiceWeb.AuditLive.Index do
         <:subtitle>IAM activity log</:subtitle>
       </.header>
 
-      <div class="mt-6 card">
-        <table class="table table-hover w-full">
-          <thead>
-            <tr>
-              <th class="text-on-surface-variant">Timestamp</th>
-              <th class="text-on-surface-variant">Actor</th>
-              <th class="text-on-surface-variant">Action</th>
-              <th class="text-on-surface-variant">Target</th>
-              <th class="text-on-surface-variant">Details</th>
-            </tr>
-          </thead>
-          <tbody>
-            <%= for event <- @events do %>
+      <section
+        id="audit-grid"
+        class="data-grid table-compact table-font-13 mt-6"
+        data-grid-id="audit"
+        aria-label="Audit events"
+      >
+        <div class="data-grid-toolbar">
+          <strong>Recent activity</strong>
+        </div>
+        <div
+          class="data-grid-viewport max-h-[32rem]"
+          role="region"
+          aria-label="Audit log table viewport"
+          tabindex="0"
+        >
+          <table class="table table-hover min-w-[42rem]" aria-label="Audit log events">
+            <thead>
               <tr>
-                <td class="text-sm text-on-surface-variant whitespace-nowrap">{event.timestamp}</td>
-                <td class="text-sm text-on-surface font-mono">{event.actor}</td>
-                <td>
-                  <span class="badge badge-info">{event.action}</span>
+                <th scope="col">Timestamp</th>
+                <th scope="col">Actor</th>
+                <th scope="col">Action</th>
+                <th scope="col">Target</th>
+                <th scope="col">Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={event <- @events}>
+                <td class="whitespace-nowrap tabular-nums text-on-surface-variant">
+                  {event.timestamp}
                 </td>
-                <td class="text-sm text-on-surface-variant font-mono">{event.target}</td>
-                <td class="text-sm text-on-surface-variant">
+                <td class="break-all font-mono">{event.actor}</td>
+                <td>
+                  <span class="badge badge-sm badge-soft badge-info whitespace-nowrap">
+                    {event.action}
+                  </span>
+                </td>
+                <td class="break-all font-mono text-on-surface-variant">{event.target}</td>
+                <td class="text-on-surface-variant">
                   <%= if event.details != %{} do %>
-                    <code class="text-xs bg-surface-container px-2 py-1 rounded">
+                    <code class="inline-block max-w-96 break-all rounded bg-surface-container px-2 py-1 text-xs">
                       {inspect(event.details)}
                     </code>
                   <% else %>
-                    <span class="opacity-40">-</span>
+                    —
                   <% end %>
                 </td>
               </tr>
-            <% end %>
-          </tbody>
-        </table>
-        <%= if @events == [] do %>
-          <p class="px-6 py-8 text-center text-on-surface-variant">No audit events recorded.</p>
-        <% end %>
-      </div>
-
-      <%= if @has_more do %>
-        <div class="mt-4 text-center">
-          <button phx-click="load_more" class="btn btn-secondary btn-sm">Load More</button>
+            </tbody>
+          </table>
         </div>
-      <% end %>
 
-      <%= if @page > 1 do %>
-        <div class="mt-4 text-center">
-          <.link patch={~p"/audit?#{%{page: @page - 1}}"} class="btn btn-secondary btn-sm">
-            Previous Page
-          </.link>
-          <span class="mx-4 text-sm text-on-surface-variant">Page {@page}</span>
-          <%= if @has_more do %>
-            <.link patch={~p"/audit?#{%{page: @page + 1}}"} class="btn btn-secondary btn-sm">
-              Next Page
-            </.link>
-          <% end %>
+        <div :if={@events == []} class="data-grid-state text-on-surface-variant">
+          <.dm_mdi name="clipboard-text-outline" />
+          <p>No audit events recorded.</p>
         </div>
-      <% end %>
+
+        <footer class="data-grid-pagination flex-wrap py-2">
+          <p class="data-grid-pagination-summary text-xs" aria-live="polite">
+            {length(@events)} {if length(@events) == 1, do: "event", else: "events"}
+          </p>
+          <nav
+            :if={@has_more || @page > 1}
+            class="data-grid-toolbar-extra ml-auto"
+            aria-label="Audit log pages"
+          >
+            <.dm_link
+              :if={@page > 1}
+              patch={~p"/audit?#{%{page: @page - 1}}"}
+              class="btn btn-sm btn-ghost"
+            >
+              Previous page
+            </.dm_link>
+            <.dm_btn
+              :if={@has_more}
+              type="button"
+              phx-click="load_more"
+              class="btn-sm"
+            >
+              Load more
+            </.dm_btn>
+          </nav>
+        </footer>
+      </section>
     </div>
     """
   end

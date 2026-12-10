@@ -1,5 +1,6 @@
-@import "tailwindcss";
 @import "duskmoon_phoenix/css";
+@import "tailwindcss";
+@import "@duskmoon-dev/components/styles.css";
 @plugin "@duskmoon-dev/core/plugin";
 @source "../../lib/ex_storage_service_web.ex";
 @source "../../lib/ex_storage_service_web/**/*.ex";
@@ -44,6 +45,10 @@ pre,
 .ess-card-hover:hover {
   transform: translateY(-2px);
   box-shadow: var(--shadow-md);
+}
+
+#buckets-grid .data-grid-viewport {
+  max-block-size: min(60vh, 32rem);
 }
 
 .ess-mirror-disconnected {

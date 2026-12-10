@@ -140,7 +140,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
     ~H"""
     <div class="max-w-4xl mx-auto">
       <%!-- Breadcrumb --%>
-      <div class="flex items-center gap-2 text-sm text-on-surface-variant mb-1">
+      <div class="flex flex-wrap items-center gap-2 text-sm text-on-surface-variant mb-1">
         <.dm_link navigate={~p"/buckets"} class="text-primary">Buckets</.dm_link>
         <span>/</span>
         <.dm_link navigate={~p"/buckets/#{@bucket_name}"} class="text-primary">
@@ -194,21 +194,6 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
             </span>
           <% end %>
         </div>
-        <div class="flex items-center gap-3">
-          <%= if @cloud_error do %>
-            <span class="text-xs text-error">{@cloud_error}</span>
-          <% end %>
-          <span class="text-sm text-on-surface-variant">
-            {length(@folders)} folder{if length(@folders) != 1, do: "s", else: ""}, {length(@objects)} file{if length(
-                                                                                                                 @objects
-                                                                                                               ) !=
-                                                                                                                 1,
-                                                                                                               do:
-                                                                                                                 "s",
-                                                                                                               else:
-                                                                                                                 ""}
-          </span>
-        </div>
       </div>
 
       <%!-- Sub-nav tabs --%>
@@ -233,196 +218,192 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
         </.dm_link>
       </div>
 
-      <%!-- File browser --%>
-      <div class="card">
-        <%!-- Path bar --%>
-        <div class="flex items-center gap-1 px-4 py-3 border-b border-outline-variant bg-surface-variant/30 flex-wrap">
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            class="w-4 h-4 text-on-surface-variant shrink-0"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
-          </svg>
-          <%!-- Root slash — always a link unless already at root --%>
-          <%= if @prefix == "" do %>
-            <span class="text-sm font-mono text-on-surface font-semibold">/</span>
-          <% else %>
-            <.dm_link
-              patch={~p"/buckets/#{@bucket_name}/files"}
-              class="text-sm font-mono text-primary hover:underline"
-            >
-              /
-            </.dm_link>
-          <% end %>
-          <%!-- Each path segment --%>
-          <%= for {segment, seg_prefix} <- path_segments(@prefix) do %>
-            <%= if seg_prefix == @prefix do %>
-              <span class="text-sm font-mono text-on-surface font-semibold">{segment}/</span>
+      <section
+        id="files-grid"
+        class="data-grid table-compact table-font-13"
+        data-grid-id="files"
+        data-pinned-actions={is_nil(@cloud_cache)}
+        aria-label="Bucket files"
+      >
+        <div class="data-grid-toolbar">
+          <nav aria-label="Current folder" class="flex min-w-0 flex-wrap items-center gap-1 font-mono">
+            <.dm_mdi name="folder-outline" class="size-4 shrink-0 text-on-surface-variant" />
+            <%= if @prefix == "" do %>
+              <span aria-current="location" class="font-semibold">/</span>
             <% else %>
               <.dm_link
-                patch={~p"/buckets/#{@bucket_name}/files?#{%{prefix: seg_prefix}}"}
-                class="text-sm font-mono text-primary hover:underline"
+                patch={~p"/buckets/#{@bucket_name}/files"}
+                aria-label="Bucket root"
+                class="text-primary hover:underline"
               >
-                {segment}/
+                /
               </.dm_link>
             <% end %>
-          <% end %>
+            <%= for {segment, seg_prefix} <- path_segments(@prefix) do %>
+              <%= if seg_prefix == @prefix do %>
+                <span aria-current="location" class="break-all font-semibold">{segment}/</span>
+              <% else %>
+                <.dm_link
+                  patch={~p"/buckets/#{@bucket_name}/files?#{%{prefix: seg_prefix}}"}
+                  class="break-all text-primary hover:underline"
+                >
+                  {segment}/
+                </.dm_link>
+              <% end %>
+            <% end %>
+          </nav>
+          <span :if={@cloud_cache} class="badge badge-sm badge-soft badge-info">Read only</span>
         </div>
 
-        <table class="table table-hover w-full">
-          <thead>
-            <tr>
-              <th class="text-on-surface-variant w-8"></th>
-              <th class="text-on-surface-variant">Name</th>
-              <th class="text-on-surface-variant">Size</th>
-              <th class="text-on-surface-variant">Last Modified</th>
-              <th class="text-on-surface-variant text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <%!-- Go up row --%>
-            <%= if @prefix != "" do %>
-              <tr
-                class="cursor-pointer"
-                phx-click="navigate_up"
-              >
-                <td class="w-8">
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    class="w-5 h-5 text-on-surface-variant"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <polyline points="15 18 9 12 15 6" />
-                  </svg>
-                </td>
-                <td colspan="4" class="text-sm text-on-surface-variant">..</td>
-              </tr>
-            <% end %>
-            <%!-- Folder rows --%>
-            <%= for folder <- @folders do %>
-              <tr
-                class="cursor-pointer"
-                phx-click="navigate_folder"
-                phx-value-prefix={folder}
-              >
-                <td class="w-8">
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    class="w-5 h-5 text-warning"
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                    stroke="currentColor"
-                    stroke-width="0"
-                  >
-                    <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
-                  </svg>
-                </td>
-                <td class="font-medium text-sm">{display_folder_name(folder, @prefix)}</td>
-                <td class="text-on-surface-variant text-sm">—</td>
-                <td class="text-on-surface-variant text-sm">—</td>
-                <td></td>
-              </tr>
-            <% end %>
-            <%!-- File rows --%>
-            <%= for obj <- @objects do %>
+        <div
+          class="data-grid-viewport max-h-[32rem]"
+          role="region"
+          aria-label="Files table viewport"
+          tabindex="0"
+        >
+          <table class="table table-hover min-w-[36rem]" aria-label="Files">
+            <thead>
               <tr>
-                <td class="w-8">
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    class="w-5 h-5 text-on-surface-variant"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
+                <th scope="col">Name</th>
+                <th scope="col" class="table-numeric w-24">Size</th>
+                <th scope="col" class="w-44">Last modified</th>
+                <th
+                  :if={is_nil(@cloud_cache)}
+                  scope="col"
+                  class="data-grid-actions-cell table-pin-right w-20"
+                  data-pin-edge
+                >
+                  Actions
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :if={@prefix != ""}>
+                <td colspan={if @cloud_cache, do: 3, else: 4}>
+                  <button
+                    type="button"
+                    class="flex w-full items-center gap-2 text-left text-primary hover:underline"
+                    phx-click="navigate_up"
                   >
-                    <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
-                    <polyline points="14 2 14 8 20 8" />
-                  </svg>
+                    <.dm_mdi name="arrow-up-left" class="size-4 shrink-0" /> Parent folder
+                  </button>
                 </td>
-                <td class="font-mono text-sm">{display_file_name(obj.key, @prefix)}</td>
-                <td class="text-on-surface-variant text-sm">{format_size(obj[:size] || 0)}</td>
-                <td class="text-on-surface-variant text-sm">
+              </tr>
+              <tr :for={folder <- @folders}>
+                <td>
+                  <button
+                    type="button"
+                    class="flex w-full items-center gap-2 text-left font-medium text-primary hover:underline"
+                    phx-click="navigate_folder"
+                    phx-value-prefix={folder}
+                  >
+                    <.dm_mdi name="folder" class="size-4 shrink-0 text-warning" />
+                    <span class="break-all">{display_folder_name(folder, @prefix)}</span>
+                  </button>
+                </td>
+                <td class="table-numeric text-on-surface-variant">—</td>
+                <td class="text-on-surface-variant">—</td>
+                <td
+                  :if={is_nil(@cloud_cache)}
+                  class="data-grid-actions-cell table-pin-right"
+                  data-pin-edge
+                >
+                </td>
+              </tr>
+              <tr :for={obj <- @objects}>
+                <td>
+                  <span class="flex items-center gap-2 font-mono">
+                    <.dm_mdi
+                      name="file-document-outline"
+                      class="size-4 shrink-0 text-on-surface-variant"
+                    />
+                    <span class="break-all">{display_file_name(obj.key, @prefix)}</span>
+                  </span>
+                </td>
+                <td class="table-numeric whitespace-nowrap text-on-surface-variant">
+                  {format_size(obj[:size] || 0)}
+                </td>
+                <td class="whitespace-nowrap text-on-surface-variant">
                   {obj[:updated_at] || obj[:last_modified] || obj[:created_at]}
                 </td>
-                <td class="text-right">
-                  <%= if is_nil(@cloud_cache) do %>
-                    <button
-                      type="button"
-                      class="btn btn-ghost btn-xs text-error hover:btn-error"
-                      phx-click="open_confirm_modal"
-                      phx-value-key={obj.key}
-                      phx-value-name={display_file_name(obj.key, @prefix)}
-                    >
-                      Delete
-                    </button>
-                  <% end %>
+                <td
+                  :if={is_nil(@cloud_cache)}
+                  class="data-grid-actions-cell table-pin-right"
+                  data-pin-edge
+                >
+                  <.dm_btn
+                    type="button"
+                    class="btn-xs btn-error"
+                    variant="ghost"
+                    aria-label={"Delete #{display_file_name(obj.key, @prefix)}"}
+                    phx-click="open_confirm_modal"
+                    phx-value-key={obj.key}
+                    phx-value-name={display_file_name(obj.key, @prefix)}
+                  >
+                    Delete
+                  </.dm_btn>
                 </td>
               </tr>
-            <% end %>
-          </tbody>
-        </table>
-        <%= if @folders == [] and @objects == [] and is_nil(@cloud_error) do %>
-          <div class="flex flex-col items-center gap-2 px-6 py-16 text-on-surface-variant">
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="w-10 h-10 opacity-30"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-            >
-              <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
-            </svg>
-            <p class="text-sm">
-              <%= cond do %>
-                <% @continuation_token -> %>
-                  No entries on this page.
-                <% @prefix == "" -> %>
-                  No objects in this bucket.
-                <% true -> %>
-                  This folder is empty.
-              <% end %>
-            </p>
-          </div>
-        <% end %>
-      </div>
+            </tbody>
+          </table>
+        </div>
 
-      <nav aria-label="File pages" class="flex items-center justify-end gap-2 mt-4">
-        <.dm_link
-          :if={@continuation_token}
-          id="first-file-page"
-          patch={~p"/buckets/#{@bucket_name}/files?#{%{prefix: @prefix}}"}
-          class="btn btn-ghost btn-sm"
-        >
-          First page
-        </.dm_link>
-        <.dm_btn id="refresh-files" type="button" phx-click="refresh_files" class="btn-sm">
-          Refresh
-        </.dm_btn>
-        <.dm_link
-          :if={@next_continuation_token}
-          id="next-file-page"
-          patch={
-            ~p"/buckets/#{@bucket_name}/files?#{%{prefix: @prefix, continuation_token: @next_continuation_token}}"
-          }
-          class="btn btn-primary btn-sm"
-        >
-          Next page
-        </.dm_link>
-      </nav>
+        <%= cond do %>
+          <% @cloud_error && @folders == [] && @objects == [] -> %>
+            <div class="data-grid-state data-grid-state-error" role="status">
+              <.dm_mdi name="alert-circle-outline" />
+              <p>{@cloud_error}</p>
+            </div>
+          <% @cloud_error -> %>
+            <p class="px-4 py-2 text-error" role="status">{@cloud_error}</p>
+          <% @folders == [] && @objects == [] -> %>
+            <div class="data-grid-state text-on-surface-variant">
+              <.dm_mdi name="folder-outline" />
+              <p>
+                <%= cond do %>
+                  <% @continuation_token -> %>
+                    No entries on this page.
+                  <% @prefix == "" -> %>
+                    No objects in this bucket.
+                  <% true -> %>
+                    This folder is empty.
+                <% end %>
+              </p>
+            </div>
+          <% true -> %>
+        <% end %>
+
+        <footer class="data-grid-pagination flex-wrap py-2">
+          <p class="data-grid-pagination-summary text-xs" aria-live="polite">
+            {length(@folders)} {if length(@folders) == 1, do: "folder", else: "folders"}, {length(
+              @objects
+            )} {if length(@objects) == 1, do: "file", else: "files"}
+          </p>
+          <nav aria-label="File pages" class="data-grid-toolbar-extra ml-auto">
+            <.dm_link
+              :if={@continuation_token}
+              id="first-file-page"
+              patch={~p"/buckets/#{@bucket_name}/files?#{%{prefix: @prefix}}"}
+              class="btn btn-sm btn-ghost"
+            >
+              First page
+            </.dm_link>
+            <.dm_btn id="refresh-files" type="button" phx-click="refresh_files" class="btn-sm">
+              Refresh
+            </.dm_btn>
+            <.dm_link
+              :if={@next_continuation_token}
+              id="next-file-page"
+              patch={
+                ~p"/buckets/#{@bucket_name}/files?#{%{prefix: @prefix, continuation_token: @next_continuation_token}}"
+              }
+              class="btn btn-sm btn-primary"
+            >
+              Next page
+            </.dm_link>
+          </nav>
+        </footer>
+      </section>
 
       <.confirm_modal
         show={@show_confirm_modal}

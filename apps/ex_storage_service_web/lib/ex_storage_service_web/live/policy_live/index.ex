@@ -142,28 +142,6 @@ defmodule ExStorageServiceWeb.PolicyLive.Index do
       <.header>
         Policies
         <:subtitle>Manage IAM policies</:subtitle>
-        <:actions>
-          <button
-            id="open-create-policy-btn"
-            type="button"
-            class="btn btn-primary btn-sm gap-2"
-            phx-click="open_create_modal"
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-            Create Policy
-          </button>
-        </:actions>
       </.header>
 
       <%!-- Modal overlay --%>
@@ -276,89 +254,112 @@ defmodule ExStorageServiceWeb.PolicyLive.Index do
         </div>
       </div>
 
-      <%!-- Policy table --%>
-      <div class="mt-6 card">
-        <table class="table table-hover w-full">
-          <thead>
-            <tr>
-              <th class="text-on-surface-variant">Name</th>
-              <th class="text-on-surface-variant">ID</th>
-              <th class="text-on-surface-variant">Statements</th>
-              <th class="text-on-surface-variant">Created</th>
-              <th class="text-on-surface-variant">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <%= for policy <- @policies do %>
+      <section
+        id="policies-grid"
+        class="data-grid table-compact table-font-13 mt-6"
+        data-grid-id="policies"
+        data-pinned-actions
+        aria-label="IAM policies"
+      >
+        <div class="data-grid-toolbar">
+          <p class="text-on-surface-variant" aria-live="polite">
+            {length(@policies)} {if length(@policies) == 1, do: "policy", else: "policies"}
+          </p>
+          <.dm_btn
+            id="open-create-policy-btn"
+            type="button"
+            variant="primary"
+            size="sm"
+            class="gap-2"
+            phx-click="open_create_modal"
+          >
+            <.dm_mdi name="plus" class="size-4" /> Create Policy
+          </.dm_btn>
+        </div>
+        <div
+          class="data-grid-viewport max-h-[32rem]"
+          role="region"
+          aria-label="Policies table viewport"
+          tabindex="0"
+        >
+          <table class="table table-hover min-w-[38rem]">
+            <thead>
               <tr>
-                <td>
-                  <.link
-                    navigate={~p"/policies/#{policy.id}"}
-                    class="text-primary hover:underline font-medium"
-                  >
-                    {policy.name}
-                  </.link>
-                </td>
-                <td class="text-sm text-on-surface-variant font-mono">{policy.id}</td>
-                <td class="text-sm text-on-surface-variant">{length(policy.statements)}</td>
-                <td class="text-sm text-on-surface-variant">{policy.created_at}</td>
-                <td>
-                  <span class="tooltip">
-                    <button
-                      type="button"
-                      class="btn btn-ghost btn-error btn-circle btn-sm"
-                      phx-click="open_confirm_delete"
-                      phx-value-id={policy.id}
-                      aria-label="Delete"
-                    >
-                      <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        class="w-4 h-4"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      >
-                        <polyline points="3 6 5 6 21 6" />
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                      </svg>
-                    </button>
-                    <span class="tooltip-content">Delete</span>
-                  </span>
-                </td>
+                <th scope="col">Name</th>
+                <th scope="col">ID</th>
+                <th scope="col" class="table-numeric">Statements</th>
+                <th scope="col">Created</th>
+                <th scope="col" class="data-grid-actions-cell table-pin-right w-24" data-pin-edge>
+                  Actions
+                </th>
               </tr>
-            <% end %>
-          </tbody>
-        </table>
-        <%= if @policies == [] do %>
-          <div class="flex flex-col items-center gap-3 px-6 py-16 text-on-surface-variant">
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="w-12 h-12 opacity-30"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-            >
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-              <line x1="12" y1="18" x2="12" y2="12" />
-              <line x1="9" y1="15" x2="15" y2="15" />
-            </svg>
-            <p class="text-sm">No policies yet.</p>
-            <button
-              id="empty-state-create-policy-btn"
-              type="button"
-              class="btn btn-primary btn-sm"
-              phx-click="open_create_modal"
-            >
-              Create your first policy
-            </button>
-          </div>
-        <% end %>
-      </div>
+            </thead>
+            <tbody>
+              <%= for policy <- @policies do %>
+                <tr>
+                  <td>
+                    <.link
+                      navigate={~p"/policies/#{policy.id}"}
+                      class="break-all font-medium text-primary hover:underline"
+                    >
+                      {policy.name}
+                    </.link>
+                  </td>
+                  <td class="break-all font-mono text-on-surface-variant">{policy.id}</td>
+                  <td class="table-numeric text-on-surface-variant">{length(policy.statements)}</td>
+                  <td class="whitespace-nowrap tabular-nums text-on-surface-variant">
+                    {policy.created_at}
+                  </td>
+                  <td class="data-grid-actions-cell table-pin-right" data-pin-edge>
+                    <.dm_tooltip
+                      :let={trigger}
+                      id={"policy-delete-#{policy.id}"}
+                      content="Delete"
+                    >
+                      <button
+                        {trigger}
+                        type="button"
+                        class="btn btn-ghost btn-error btn-square btn-sm"
+                        phx-click="open_confirm_delete"
+                        phx-value-id={policy.id}
+                        aria-label={"Delete #{policy.name}"}
+                      >
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          class="w-4 h-4"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        >
+                          <polyline points="3 6 5 6 21 6" />
+                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                        </svg>
+                      </button>
+                    </.dm_tooltip>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+
+        <div :if={@policies == []} class="data-grid-state text-on-surface-variant">
+          <.dm_mdi name="file-document-outline" />
+          <p>No policies yet.</p>
+          <.dm_btn
+            id="empty-state-create-policy-btn"
+            type="button"
+            variant="primary"
+            size="sm"
+            phx-click="open_create_modal"
+          >
+            Create your first policy
+          </.dm_btn>
+        </div>
+      </section>
 
       <.confirm_modal
         show={@show_confirm_modal}

@@ -160,12 +160,14 @@ defmodule ExStorageServiceWeb.BucketLiveTest do
 
     assert has_element?(view, "button[phx-value-key=a-001]")
     refute has_element?(view, "button[phx-value-key=z-last]")
-    assert has_element?(view, "#next-file-page")
+    assert has_element?(view, "#files-grid .data-grid-viewport[tabindex='0']")
+    assert has_element?(view, "#files-grid .data-grid-pagination-summary", "100 files")
+    assert has_element?(view, "#files-grid .data-grid-pagination #next-file-page")
 
     view |> element("#next-file-page") |> render_click()
     page_path = assert_patch(view)
     assert has_element?(view, "button[phx-value-key=z-last]")
-    assert has_element?(view, "tr[phx-value-prefix='z-folder/']")
+    assert has_element?(view, "button[phx-value-prefix='z-folder/']")
     refute has_element?(view, "button[phx-value-key=a-001]")
     refute has_element?(view, "#next-file-page")
 
@@ -180,12 +182,12 @@ defmodule ExStorageServiceWeb.BucketLiveTest do
     assert render(view) =~ "z-last"
     refute has_element?(view, "button[phx-value-key=a-001]")
 
-    view |> element("tr[phx-value-prefix='z-folder/']") |> render_click()
+    view |> element("button[phx-value-prefix='z-folder/']") |> render_click()
     assert_patch(view, "/buckets/#{bucket}/files?prefix=z-folder%2F")
     assert has_element?(view, "button[phx-value-key='z-folder/child']")
     refute has_element?(view, "#first-file-page")
 
-    view |> element("tr[phx-click=navigate_up]") |> render_click()
+    view |> element("button[phx-click=navigate_up]") |> render_click()
     assert has_element?(view, "button[phx-value-key=a-001]")
   end
 
@@ -203,6 +205,8 @@ defmodule ExStorageServiceWeb.BucketLiveTest do
        %{conn: conn} do
     {bucket, agent} = gateway()
     {:ok, view, _} = live(conn, "/buckets/#{bucket}/files")
+    assert has_element?(view, "#files-grid .data-grid-toolbar .badge", "Read only")
+    refute has_element?(view, "#files-grid .data-grid-actions-cell")
     assert has_element?(view, "td", "a-first")
     refute has_element?(view, "td", "z-last")
 
@@ -229,7 +233,7 @@ defmodule ExStorageServiceWeb.BucketLiveTest do
     refute last_query(agent)["continuation-token"]
 
     view |> element("#next-file-page") |> render_click()
-    view |> element("tr[phx-value-prefix='z-folder/']") |> render_click()
+    view |> element("button[phx-value-prefix='z-folder/']") |> render_click()
     assert has_element?(view, "td", "child")
     assert last_query(agent)["prefix"] == "z-folder/"
     refute last_query(agent)["continuation-token"]
