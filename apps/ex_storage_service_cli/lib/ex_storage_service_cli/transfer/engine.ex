@@ -14,7 +14,7 @@ defmodule ExStorageServiceCli.Transfer.Engine do
     Source
   }
 
-  alias ExStorageServiceSdk.Transfer.{Coordinator, Limits}
+  alias ExStorageServiceSdk.Transfer.Limits
 
   def upload_file(context, bucket, key, path, opts \\ []) do
     with {:ok, source} <- Source.file(path, Keyword.put(opts, :coordinator, context.coordinator)),
@@ -107,9 +107,8 @@ defmodule ExStorageServiceCli.Transfer.Engine do
             input["Range"] != nil or input["PartNumber"] != nil ->
               consume_download(response, nil, write, opts)
 
-            DownloadChecksum.composite?(response) and context.coordinator != nil and
-                Coordinator.stats(context.coordinator).maximum == 1 ->
-              # Release the data request before its metadata preflight under a one-request budget.
+            DownloadChecksum.composite?(response) and Client.request_capacity(context, opts) == 1 ->
+              # Release the only slot before fetching metadata, then reopen the pinned object.
               HTTPFetch.close(response)
 
               with {:ok, digest} <- DownloadChecksum.start(context, input, response, opts),

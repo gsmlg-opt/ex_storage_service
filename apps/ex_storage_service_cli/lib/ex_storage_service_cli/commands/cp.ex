@@ -58,6 +58,7 @@ defmodule ExStorageServiceCli.Commands.Cp do
     #{Output.color(IO.ANSI.bright())}OPTIONS#{Output.color(IO.ANSI.reset())}
         --content-type <type>   Set content type (upload only)
         -r, --recursive         Copy directories recursively
+        --concurrency <n>       Concurrent files for native recursive copies
         -h, --help              Show help
 
     #{Output.color(IO.ANSI.bright())}EXAMPLES#{Output.color(IO.ANSI.reset())}
@@ -66,6 +67,7 @@ defmodule ExStorageServiceCli.Commands.Cp do
         ess cp -r ./folder s3://my-bucket/folder
         ess cp -r s3://my-bucket/folder ./folder
         ess cp -r s3://bucket1/folder/ s3://bucket2/dest/
+        ess cp -r ./reports/ store/my-bucket/reports/ --concurrency 4
     """)
   end
 

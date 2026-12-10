@@ -143,6 +143,7 @@ defmodule ExStorageServiceCli.S3Client do
     * `:delimiter` - Delimiter for hierarchy (default: nil)
     * `:max_keys` - Maximum keys to return (default: 1000)
     * `:continuation_token` - Pagination token
+    * `:strict_pagination` - Require unambiguous page termination metadata
   """
   def list_objects(client, bucket, opts \\ []) do
     prefix = Keyword.get(opts, :prefix, "")
@@ -165,7 +166,7 @@ defmodule ExStorageServiceCli.S3Client do
 
     case signed_request(client, "GET", url) do
       {:ok, %{status: 200, body: body}} ->
-        XmlParser.decode_list_objects(body)
+        XmlParser.decode_list_objects(body, strict_pagination: opts[:strict_pagination])
 
       {:ok, resp} ->
         {:error, parse_error(resp)}

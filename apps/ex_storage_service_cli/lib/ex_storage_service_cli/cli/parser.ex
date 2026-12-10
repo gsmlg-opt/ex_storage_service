@@ -155,7 +155,7 @@ defmodule ExStorageServiceCli.CLI.Parser do
         [name, value] -> {name, value}
       end
 
-    with {:ok, key, type, negated} <- option(table, name),
+    with {:ok, key, type, negated} <- option(table, name, words),
          {:ok, value, remaining} <- value(type, name, inline, rest, negated),
          :ok <-
            if(frontend in [:s3, :discovery],
@@ -175,7 +175,7 @@ defmodule ExStorageServiceCli.CLI.Parser do
   defp scan([word | rest], table, words, options, false, frontend),
     do: scan(rest, table, [word | words], options, false, frontend)
 
-  defp option(table, name) do
+  defp option(table, name, words \\ []) do
     case Map.fetch(table, name) do
       {:ok, {key, type}} ->
         {:ok, key, type, false}
@@ -185,11 +185,21 @@ defmodule ExStorageServiceCli.CLI.Parser do
           {:ok, {key, :boolean}} when name != "" ->
             if String.starts_with?(name, "no-"),
               do: {:ok, key, :boolean, true},
-              else: invalid("Unknown option --#{safe_name(name)}")
+              else: unknown_option(name, words)
 
           _ ->
-            invalid("Unknown option --#{safe_name(name)}")
+            unknown_option(name, words)
         end
+    end
+  end
+
+  defp unknown_option(name, words) do
+    case Enum.reverse(words) do
+      ["alias", "set", _, _ | _] ->
+        invalid("Unknown alias option; use -- before dash-prefixed credentials")
+
+      _ ->
+        invalid("Unknown option --#{safe_name(name)}")
     end
   end
 

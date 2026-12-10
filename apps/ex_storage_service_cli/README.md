@@ -37,6 +37,36 @@ ess s3api head-object --bucket example-bucket --key file.txt --profile archive
 ess s3api list-objects-v2 --bucket example-bucket --query 'Contents[].Key' --output json
 ```
 
+### RustFS-style aliases and copies
+
+The RustFS `rc` quick start uses a named endpoint for bucket and object paths.
+
+```sh
+ess alias set store https://s3.example.com "$access_key" "$secret_key"
+ess mb store/reports
+ess ls store/
+ess cp ./report.csv store/reports/
+ess stat store/reports/report.csv
+ess cp store/reports/report.csv ./downloads/
+ess cp -r ./exports/ store/reports/exports/ --concurrency 4
+```
+
+A trailing slash on a copy destination keeps the source filename. Use
+`ess://store/` to select the endpoint explicitly when a local directory is also
+named `store`. The native `--config-dir` selects where ESS stores its aliases.
+
+Plain `ess ls store/reports/` prints every page as it arrives. Adding
+`--max-keys N` to that command requests one page of up to N entries. The legacy
+`--json` form returns one page with its continuation token. With `--output` or
+`--limit`, `--max-keys` sets the page size and `--limit` caps the total entries
+(default 1000).
+
+Native recursive `cp` copies up to four objects concurrently by default.
+`--concurrency N` selects up to 32 workers within the invocation's request and
+buffer limits. Use `--concurrency 1` for serial transfers. Dry runs and
+structured output process objects in order. If a copy fails, the other copies
+in its batch finish before the command returns the error.
+
 Use command-specific `--help` for accepted flags. Native commands include alias import/export, transfer inspection/resume/abort, recursive transfers, synchronization/diff/mirror, versioning, object metadata and policy controls. `ess completion bash`, `ess completion zsh`, and `ess completion fish` generate shell completions. `ess sso login --profile archive` and `ess sso logout --profile archive` operate on the selected IAM Identity Center session; interactive login reports its authorization URL and attempts the Linux desktop browser launcher, with URL fallback when unavailable.
 
 AWS namespaces preserve their S3 URI grammar and pinned model options. They do not interpret native aliases as AWS targets. Native commands take local paths, `s3://bucket/key`, and configured `alias/bucket/key` targets. Quote paths and keys containing spaces or shell metacharacters.

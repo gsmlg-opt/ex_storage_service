@@ -805,46 +805,39 @@ defmodule ExStorageServiceCli.CLI.HighLevel do
          destination_context,
          settings
        ) do
-    Manifest.stream(plan)
-    |> Enum.reduce_while({:ok, nil}, fn entry, {:ok, skipped} ->
-      if entry["action"] == "copy" do
-        with {:ok, a} <- member(source, entry["name"]),
-             {:ok, b} <- member(destination, entry["name"]) do
-          result =
-            if command == "diff" do
-              emit(settings, "different: " <> entry["name"])
-              :ok
-            else
-              one(
-                command,
-                a,
-                source_context,
-                b,
-                destination_context,
-                %{
-                  settings
-                  | opts:
-                      Keyword.put(
-                        settings.opts,
-                        :expect_absent,
-                        command in ["sync", "mirror", "diff"]
-                      )
-                },
-                entry["source"],
-                entry["destination"]
-              )
-            end
+    workers = copy_workers(command, source, source_context || destination_context, settings)
+    opts = Keyword.put(settings.opts, :expect_absent, command in ["sync", "mirror", "diff"])
+    opts = if workers > 1, do: Keyword.put(opts, :journal_create_lock, make_ref()), else: opts
+    settings = %{settings | opts: opts}
 
-          case result do
-            :ok -> {:cont, {:ok, skipped}}
-            {:error, %Error{category: :skipped}} = error -> {:cont, {:ok, skipped || error}}
-            error -> {:halt, error}
-          end
+    copy = fn entry ->
+      with {:ok, a} <- member(source, entry["name"]),
+           {:ok, b} <- member(destination, entry["name"]) do
+        if command == "diff" do
+          emit(settings, "different: " <> entry["name"])
         else
-          error -> {:halt, error}
+          one(
+            command,
+            a,
+            source_context,
+            b,
+            destination_context,
+            settings,
+            entry["source"],
+            entry["destination"]
+          )
         end
-      else
-        {:cont, {:ok, skipped}}
+      end
+    end
+
+    Manifest.stream(plan)
+    |> Stream.filter(&(&1["action"] == "copy"))
+    |> copy_results(settings.opts[:task_supervisor], workers, copy)
+    |> Enum.reduce_while({:ok, nil}, fn result, {:ok, skipped} ->
+      case result do
+        :ok -> {:cont, {:ok, skipped}}
+        {:error, %Error{category: :skipped}} = error -> {:cont, {:ok, skipped || error}}
+        error -> {:halt, error}
       end
     end)
     |> case do
@@ -852,6 +845,50 @@ defmodule ExStorageServiceCli.CLI.HighLevel do
       {:ok, skipped} -> skipped
       error -> error
     end
+  end
+
+  defp copy_workers(
+         "cp",
+         source,
+         %{coordinator: coordinator} = context,
+         %{invocation: %{frontend: :native}} = settings
+       )
+       when not is_nil(coordinator) do
+    options = settings.options
+    opts = settings.opts
+
+    if options[:dryrun] == true or options[:dry_run] == true or
+         is_nil(opts[:task_supervisor]) or
+         Enum.any?([:emit, :on_result, :progress_write], &opts[&1]) do
+      1
+    else
+      slots = Client.request_capacity(context, opts)
+
+      # A streaming remote read can hold its lease while requesting checksum metadata.
+      slots = if source.kind == :remote, do: div(slots, 2), else: slots
+      max(1, min(options[:max_concurrency] || 4, min(slots, 32)))
+    end
+  end
+
+  defp copy_workers(_command, _source, _context, _settings), do: 1
+
+  defp copy_results(entries, _supervisor, 1, copy), do: Stream.map(entries, copy)
+
+  defp copy_results(entries, supervisor, workers, copy) do
+    entries
+    |> Stream.chunk_every(workers)
+    |> Stream.flat_map(fn batch ->
+      # Collect the whole admitted batch before a failure can stop further work.
+      supervisor
+      |> Task.Supervisor.async_stream_nolink(batch, copy,
+        max_concurrency: workers,
+        timeout: :infinity
+      )
+      |> Enum.map(fn
+        {:ok, result} -> result
+        {:exit, _reason} -> failure(:copy_worker_failed, "Recursive copy worker failed")
+      end)
+    end)
   end
 
   defp deletions(
@@ -1185,9 +1222,24 @@ defmodule ExStorageServiceCli.CLI.HighLevel do
       |> Keyword.merge(Map.to_list(settings.input))
       |> Keyword.put(:source_input, source_input)
 
-    if move_command(command, settings) == "mv",
-      do: Copy.move(source_context, source, destination_context, destination, opts),
-      else: Copy.remote(source_context, source, destination_context, destination, opts)
+    cond do
+      move_command(command, settings) == "mv" ->
+        Copy.move(source_context, source, destination_context, destination, opts)
+
+      command == "cp" and settings.invocation.frontend == :native and
+          settings.options[:recursive] == true ->
+        Copy.remote_from_verified_head(
+          source_context,
+          source,
+          destination_context,
+          destination,
+          selected,
+          opts
+        )
+
+      true ->
+        Copy.remote(source_context, source, destination_context, destination, opts)
+    end
   end
 
   defp transfer(_, _, _, _, _, _, _),

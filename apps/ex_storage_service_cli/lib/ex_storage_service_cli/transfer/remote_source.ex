@@ -21,10 +21,22 @@ defmodule ExStorageServiceCli.Transfer.RemoteSource do
   ]
 
   def capture(context, bucket, key, opts \\ []) do
-    input = Map.merge(opts[:source_input] || %{}, %{"Bucket" => bucket, "Key" => key})
+    input = source_input(bucket, key, opts)
 
     with {:ok, head} <- Client.call(context, "HeadObject", fields("HeadObject", input), opts),
-         :ok <- selected_version(input, head),
+         do: from_head(context, input, head, opts)
+  end
+
+  @doc "Builds a source from the full HeadObject response already verified for this target."
+  def from_verified_head(context, bucket, key, head, opts) do
+    from_head(context, source_input(bucket, key, opts), head, opts)
+  end
+
+  defp source_input(bucket, key, opts),
+    do: Map.merge(opts[:source_input] || %{}, %{"Bucket" => bucket, "Key" => key})
+
+  defp from_head(context, %{"Bucket" => bucket, "Key" => key} = input, head, opts) do
+    with :ok <- selected_version(input, head),
          :ok <- selected_identity(opts[:selected_source], head),
          true <- is_integer(head["ContentLength"]) and head["ContentLength"] >= 0,
          true <- is_binary(head["ETag"]) and head["ETag"] != "" do

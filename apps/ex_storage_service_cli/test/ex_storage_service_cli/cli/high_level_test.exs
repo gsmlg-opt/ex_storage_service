@@ -5,6 +5,8 @@ defmodule ExStorageServiceCli.CLI.HighLevelTest do
   alias ExStorageServiceCli.{Target, Test.WireServer}
   alias ExStorageServiceSdk.Error
   alias ExStorageServiceCli.CLI.{HighLevel, HighLevelInput, Invocation}
+  alias ExStorageServiceCli.Transfer.Journal
+  alias ExStorageServiceSdk.Transfer.Coordinator
   @moduletag :tmp_dir
   @listing "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
   defp remote(bucket, key \\ ""), do: %Target{kind: :remote, bucket: bucket, key: key}
@@ -28,6 +30,154 @@ defmodule ExStorageServiceCli.CLI.HighLevelTest do
 
   defp listing(items),
     do: "<ListBucketResult><IsTruncated>false</IsTruncated>" <> items <> "</ListBucketResult>"
+
+  defp recursive_upload(root, options, limits \\ [], transfer_opts \\ []) do
+    for name <- ~w(a b c d), do: File.write!(Path.join(root, name), name)
+    requests = if transfer_opts[:force_multipart], do: 16, else: 4
+
+    {endpoint, _server} =
+      WireServer.start(fn listener, owner ->
+        for _ <- 1..requests do
+          {:ok, socket} = :gen_tcp.accept(listener, 15_000)
+          request = WireServer.request(socket)
+          :ok = :gen_tcp.controlling_process(socket, owner)
+          send(owner, {:upload, socket, request})
+        end
+      end)
+
+    tasks = start_supervised!(Task.Supervisor)
+    coordinator = start_supervised!({Coordinator, limits})
+
+    context = %ExStorageServiceSdk.Config{
+      endpoint: endpoint,
+      unsigned: true,
+      coordinator: coordinator
+    }
+
+    options = Map.merge(%{recursive: true, quiet: true}, options)
+    invocation = %{invocation("cp", options) | frontend: :native}
+
+    Task.async(fn ->
+      HighLevel.run(
+        invocation,
+        [local(root), remote("bucket", "dest/")],
+        [nil, context],
+        Keyword.merge([max_attempts: 1, task_supervisor: tasks], transfer_opts)
+      )
+    end)
+  end
+
+  defp finish_upload(socket, status \\ 200) do
+    WireServer.response(socket, status, [{"ETag", "\"e\""}], "")
+    :gen_tcp.close(socket)
+  end
+
+  test "native recursive copy overlaps four uploads by default", %{tmp_dir: root} do
+    copy = recursive_upload(root, %{})
+
+    names =
+      for _ <- 1..4 do
+        assert_receive {:upload, socket,
+                        %{method: "PUT", target: "/bucket/dest/" <> name, body: name}},
+                       2_000
+
+        {socket, name}
+      end
+
+    assert Enum.sort(Enum.map(names, &elem(&1, 1))) == ~w(a b c d)
+    Enum.each(names, fn {socket, _name} -> finish_upload(socket) end)
+    assert Task.await(copy) == :ok
+  end
+
+  test "native recursive copy drains a failed batch and admits no further uploads", %{
+    tmp_dir: root
+  } do
+    copy = recursive_upload(root, %{max_concurrency: 2})
+    assert_receive {:upload, first, %{method: "PUT", target: first_target}}, 2_000
+    assert_receive {:upload, second, %{method: "PUT", target: second_target}}, 2_000
+    assert Enum.sort([first_target, second_target]) == ~w(/bucket/dest/a /bucket/dest/b)
+    refute_receive {:upload, _, _}
+
+    finish_upload(first, 403)
+    assert Task.yield(copy, 100) == nil
+    finish_upload(second)
+    assert {:error, %Error{category: :service, operation: "PutObject"}} = Task.await(copy)
+    refute_receive {:upload, _, _}
+  end
+
+  test "native recursive copy caps workers by invocation request and byte limits", %{
+    tmp_dir: root
+  } do
+    copy =
+      recursive_upload(root, %{max_concurrency: 8},
+        max_requests: 2,
+        memory_budget: 131_072
+      )
+
+    for name <- ~w(a b c d) do
+      assert_receive {:upload, socket, %{method: "PUT", target: "/bucket/dest/" <> ^name}}, 2_000
+      refute_receive {:upload, _, _}, 25
+      finish_upload(socket)
+    end
+
+    assert Task.await(copy) == :ok
+  end
+
+  test "native recursive multipart copies share the journal index and overlap transfers", %{
+    tmp_dir: root
+  } do
+    source = Path.join(root, "source")
+    journal = Path.join(root, "journal")
+    File.mkdir!(source)
+    copy = recursive_upload(source, %{}, [], force_multipart: true, state_root: journal)
+
+    initiations =
+      for _ <- 1..4 do
+        assert_receive {:upload, socket, %{method: "POST", target: "/bucket/dest/" <> target}},
+                       2_000
+
+        [name, "uploads="] = String.split(target, "?")
+        {socket, name}
+      end
+
+    assert Enum.sort(Enum.map(initiations, &elem(&1, 1))) == ~w(a b c d)
+    assert {:ok, %{entries: entries}} = Journal.list(journal)
+    assert Enum.map(entries, & &1["phase"]) == List.duplicate("initiating", 4)
+
+    for {socket, name} <- initiations do
+      WireServer.response(socket, 200, [], """
+      <InitiateMultipartUploadResult><UploadId>#{name}</UploadId></InitiateMultipartUploadResult>
+      """)
+
+      :gen_tcp.close(socket)
+    end
+
+    for _ <- 1..12 do
+      assert_receive {:upload, socket, %{method: method, body: body, target: target}}, 2_000
+
+      case method do
+        "PUT" ->
+          assert body in ~w(a b c d)
+          WireServer.response(socket, 200, [{"ETag", "\"e\""}], "")
+
+        "POST" ->
+          assert target =~ "uploadId="
+
+          WireServer.response(socket, 200, [], """
+          <CompleteMultipartUploadResult><ETag>&quot;e&quot;</ETag></CompleteMultipartUploadResult>
+          """)
+
+        "HEAD" ->
+          WireServer.response(socket, 200, [{"ETag", "\"e\""}, {"Content-Length", "1"}], "")
+      end
+
+      :gen_tcp.close(socket)
+    end
+
+    assert Task.await(copy) == :ok
+    assert {:ok, %{entries: entries}} = Journal.list(journal)
+    assert Enum.map(entries, & &1["phase"]) == List.duplicate("completed", 4)
+  end
 
   test "AWS dry-run displays local paths relative to cwd, including paths outside it", %{
     tmp_dir: root

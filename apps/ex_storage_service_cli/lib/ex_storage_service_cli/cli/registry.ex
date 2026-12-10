@@ -115,7 +115,7 @@ defmodule ExStorageServiceCli.CLI.Registry do
     ["version", "suspend"] => {1..1, %{}, "Suspend bucket versioning"},
     ["version", "info"] => {1..1, %{}, "Inspect bucket versioning"},
     ["alias", "set"] =>
-      {2..2,
+      {[2, 4],
        %{
          "provider" => {:provider, :string},
          "service-version" => {:service_version, :string},
@@ -167,7 +167,11 @@ defmodule ExStorageServiceCli.CLI.Registry do
 
         flags =
           if name == "cp",
-            do: Map.put(flags, "rewind", {:rewind, :string}),
+            do:
+              Map.merge(flags, %{
+                "rewind" => {:rewind, :string},
+                "concurrency" => {:max_concurrency, :integer}
+              }),
             else: flags
 
         flags =

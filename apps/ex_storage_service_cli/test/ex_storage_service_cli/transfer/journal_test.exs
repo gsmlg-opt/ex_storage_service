@@ -207,6 +207,98 @@ defmodule ExStorageServiceCli.Transfer.JournalTest do
     assert :ok = Journal.with_claim(alternative, id, fn _claim -> :ok end)
   end
 
+  test "a fresh journal reselects a colliding record port before indexing", %{
+    root: root,
+    record: record,
+    id: original_id
+  } do
+    {first, collision, replacement} = collision_candidates(root)
+    second_record = put_in(record, ["target", "key"], "second")
+    invocation_lock = make_ref()
+
+    assert {:ok, ^replacement} =
+             Journal.with_new_claim(root, record, invocation_lock, [first], fn first_claim ->
+               assert first_claim.id == first
+
+               Task.async(fn ->
+                 Journal.with_new_claim(
+                   root,
+                   second_record,
+                   invocation_lock,
+                   [collision, replacement],
+                   fn claim ->
+                     assert claim.id == replacement
+
+                     assert {:ok, %{"target" => %{"key" => "second"}}} =
+                              Journal.get(root, claim.id)
+
+                     assert {:error, %Error{code: :journal_busy}} = Journal.claim(root, claim.id)
+                     {:ok, claim.id}
+                   end
+                 )
+               end)
+               |> Task.await()
+             end)
+
+    assert {:ok, %{entries: entries}} = Journal.list(root)
+    assert Enum.map(entries, & &1["id"]) == [original_id, first, replacement]
+    refute File.exists?(Path.join(root, collision <> ".json"))
+    assert :ok = Journal.with_claim(root, first, fn _ -> :ok end)
+    assert :ok = Journal.with_claim(root, replacement, fn _ -> :ok end)
+  end
+
+  test "fresh selection preserves a previously indexed journal with the same candidate ID", %{
+    root: root,
+    record: record,
+    id: original_id
+  } do
+    replacement = available_id(root)
+    second_record = put_in(record, ["target", "key"], "second")
+
+    assert {:ok, ^replacement} =
+             Journal.with_new_claim(
+               root,
+               second_record,
+               nil,
+               [original_id, replacement],
+               fn claim ->
+                 {:ok, claim.id}
+               end
+             )
+
+    assert {:ok, %{"target" => %{"key" => "dir/key"}}} = Journal.get(root, original_id)
+    assert {:ok, %{entries: entries}} = Journal.list(root)
+    assert Enum.map(entries, & &1["id"]) == [original_id, replacement]
+  end
+
+  test "fresh claims release the mutex after publication or callback failures", %{
+    root: root,
+    record: record,
+    id: original_id
+  } do
+    replacement = available_id(root)
+    index = Path.join(root, "index.jsonl")
+    File.rename!(index, index <> ".saved")
+    File.mkdir!(index)
+
+    assert {:error, %Error{code: :journal_path}} =
+             Journal.with_new_claim(root, record, nil, [replacement], fn _ ->
+               flunk("An unpublished journal must never reach the transfer")
+             end)
+
+    File.rmdir!(index)
+    File.rename!(index <> ".saved", index)
+    refute File.exists?(Path.join(root, replacement <> ".json"))
+
+    assert_raise RuntimeError, "callback", fn ->
+      Journal.with_new_claim(root, record, nil, [replacement], fn _ -> raise "callback" end)
+    end
+
+    assert {:ok, %{entries: entries}} = Journal.list(root)
+    assert Enum.map(entries, & &1["id"]) == [original_id, replacement]
+    assert :ok = Journal.with_claim(root, replacement, fn _ -> :ok end)
+  end
+
   test "abrupt owner death releases the kernel mutex and fences the old claim", %{
     root: root,
     record: record,
@@ -328,6 +420,45 @@ defmodule ExStorageServiceCli.Transfer.JournalTest do
     assert {:error, %Error{code: :journal_id}} = Journal.get(root, "../escape")
     assert {:error, %Error{code: :journal_page}} = Journal.events(root, id, limit: 101)
   end
+
+  defp collision_candidates(root) do
+    {:ok, index_port} = Journal.lock_port(root, "index")
+
+    {first, collision, occupied_port} =
+      Enum.reduce_while(0..16_384, %{}, fn number, seen ->
+        id = candidate_id(number)
+        {:ok, port} = Journal.lock_port(root, id)
+
+        case seen do
+          %{^port => first} when port != index_port ->
+            if free_port?(port), do: {:halt, {first, id, port}}, else: {:cont, seen}
+
+          _ ->
+            {:cont, Map.put(seen, port, id)}
+        end
+      end)
+
+    {first, collision, available_id(root, [occupied_port])}
+  end
+
+  defp available_id(root, excluded_ports \\ []) do
+    {:ok, index_port} = Journal.lock_port(root, "index")
+
+    Enum.find_value(16_385..32_768, fn number ->
+      id = candidate_id(number)
+      {:ok, port} = Journal.lock_port(root, id)
+      if port not in [index_port | excluded_ports] and free_port?(port), do: id
+    end) || flunk("No available journal record mutex")
+  end
+
+  defp free_port?(port) do
+    case :gen_tcp.listen(port, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: false]) do
+      {:ok, socket} -> :gen_tcp.close(socket) == :ok
+      {:error, :eaddrinuse} -> false
+    end
+  end
+
+  defp candidate_id(number), do: Base.encode16(<<number::128>>, case: :lower)
 
   defp fixture(base, record) do
     Enum.find_value(0..(@fixture_attempts - 1), fn attempt ->

@@ -210,11 +210,21 @@ defmodule ExStorageServiceSdk.S3.Client do
     end
   end
 
+  @doc "Maximum simultaneous modeled requests of this buffer size within the invocation's limits."
+  def request_capacity(%{coordinator: nil}, _opts), do: :infinity
+
+  def request_capacity(%{coordinator: coordinator}, opts) do
+    %{maximum: maximum, memory_budget: budget} = Coordinator.stats(coordinator)
+    min(maximum, div(budget, max(request_bytes(opts), 1)))
+  end
+
+  defp request_bytes(opts), do: opts[:buffer_bytes] || 131_072
+
   defp reserve(%{coordinator: nil}, _operation, _opts), do: {:ok, nil}
 
   defp reserve(context, operation, opts),
     do:
-      Coordinator.acquire(context.coordinator, opts[:buffer_bytes] || 131_072,
+      Coordinator.acquire(context.coordinator, request_bytes(opts),
         cleanup: operation == "AbortMultipartUpload"
       )
 

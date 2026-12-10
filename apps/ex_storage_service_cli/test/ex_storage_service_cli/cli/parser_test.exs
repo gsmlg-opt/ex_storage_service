@@ -100,6 +100,41 @@ defmodule ExStorageServiceCli.CLI.ParserTest do
     assert {:error, %Error{}} = Parser.parse(["cp", "./only-source"])
   end
 
+  test "alias set accepts a complete positional credential pair" do
+    command = ["alias", "set", "rustfs", "https://objects.example"]
+
+    assert {:ok, %{args: ["rustfs", "https://objects.example", "access-value", "secret-value"]}} =
+             Parser.parse(command ++ ["access-value", "secret-value"])
+
+    assert {:ok, %{args: ["rustfs", "https://objects.example", "access-value", "--literal"]}} =
+             Parser.parse(command ++ ["--", "access-value", "--literal"])
+
+    for operands <- [["private-access"], ["access-value", "--private-secret"]] do
+      assert {:error, %Error{category: :syntax, message: message}} =
+               Parser.parse(command ++ operands)
+
+      refute message =~ "private-access"
+      refute message =~ "private-secret"
+    end
+  end
+
+  test "native cp accepts the RustFS file concurrency spelling" do
+    args = ["cp", "-r", "./files", "store/bucket/"]
+
+    for flag <- ["--concurrency", "--max-concurrency"] do
+      assert {:ok, %{options: %{recursive: true, max_concurrency: 4}}} =
+               Parser.parse(args ++ [flag, "4"])
+    end
+
+    for invalid <- [
+          args ++ ["--concurrency", "0"],
+          args ++ ["--concurrency", "2", "--max-concurrency", "3"],
+          ["s3", "cp", "./a", "s3://bucket/a", "--concurrency", "4"]
+        ] do
+      assert {:error, %Error{category: :syntax}} = Parser.parse(invalid)
+    end
+  end
+
   test "shared spellings use the selected command's option keys" do
     for command <- ~w(ls stat du find), prefix <- [[], ["--versions"]] do
       suffix = if prefix == [], do: ["--versions"], else: []

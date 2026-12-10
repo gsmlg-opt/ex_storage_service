@@ -611,8 +611,11 @@ defmodule ExStorageServiceCli.CLI.Runner do
       suffix <>
         if(invocation.command == [], do: "", else: " " <> Enum.join(invocation.command, " "))
 
+    operands =
+      if invocation.command == ["alias", "set"], do: " NAME URL [ACCESS_KEY SECRET_KEY]", else: ""
+
     IO.puts(
-      "ess#{suffix} — ExStorageService CLI v#{ExStorageServiceCli.version()}\n\nUSAGE\n    ess#{suffix} [options]"
+      "ess#{suffix} — ExStorageService CLI v#{ExStorageServiceCli.version()}\n\nUSAGE\n    ess#{suffix}#{operands} [options]"
     )
 
     commands = Registry.commands(invocation.frontend)
@@ -651,6 +654,29 @@ defmodule ExStorageServiceCli.CLI.Runner do
     |> Enum.each(fn {name, {_key, type}} ->
       IO.puts("    --#{name}#{OptionHelp.suffix(type)}")
     end)
+  end
+
+  defp alias_command("set", [name, endpoint, access_key, secret_key], options) do
+    cond do
+      access_key == "" or secret_key == "" ->
+        {:error,
+         Error.new(:syntax, "Alias credentials require both an access key and a secret key")}
+
+      Map.has_key?(options, :access_key) or Map.has_key?(options, :secret_key) ->
+        {:error, Error.new(:syntax, "Choose either positional credentials or credential flags")}
+
+      Map.has_key?(options, :profile) or options[:provider] not in [nil, "static"] or
+          options[:no_sign_request] == true ->
+        {:error,
+         Error.new(:syntax, "Alias credentials conflict with the selected provider or profile")}
+
+      true ->
+        alias_command(
+          "set",
+          [name, endpoint],
+          Map.merge(options, %{access_key: access_key, secret_key: secret_key})
+        )
+    end
   end
 
   defp alias_command("set", [name, endpoint], options) do

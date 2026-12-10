@@ -5,7 +5,7 @@ defmodule ExStorageServiceCli.Transfer.CopyTest do
   use ExUnit.Case, async: false
   alias ExStorageServiceCli.{Target, Test.WireServer}
   alias ExStorageServiceSdk.Error
-  alias ExStorageServiceCli.Transfer.{Copy, Journal}
+  alias ExStorageServiceCli.Transfer.{Copy, Inventory, Journal, Manifest}
   @moduletag :tmp_dir
   @fixture_attempts 4
   @copied "<CopyObjectResult><ETag>&quot;destination&quot;</ETag></CopyObjectResult>"
@@ -56,6 +56,109 @@ defmodule ExStorageServiceCli.Transfer.CopyTest do
                       method: "DELETE",
                       target: "/source/a//../%25%2B%20%3F%23%E9%9B%AA?versionId=v%2B%20%25"
                     }}
+  end
+
+  test "verified inventory HEAD is reused once per copy and preserves metadata and fences", %{
+    tmp_dir: root
+  } do
+    page = fn key, pagination ->
+      "<ListBucketResult>#{pagination}<Contents><Key>incoming/#{key}</Key>" <>
+        "<Size>10</Size><ETag>&quot;source&quot;</ETag></Contents></ListBucketResult>"
+    end
+
+    head = [{"x-amz-version-id", "v+ %"}, {"x-amz-meta-note", "preserved"} | @head]
+
+    copy = [
+      {200, head, ""},
+      {200, [], @copied},
+      {200, [{"ETag", "\"destination\""}, {"Content-Length", "10"}], ""},
+      {200, head, ""}
+    ]
+
+    responses = [
+      {200, [],
+       page.(
+         "a",
+         "<IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken>"
+       )},
+      {200, [], page.("b", "<IsTruncated>false</IsTruncated>")}
+      | copy ++ copy
+    ]
+
+    {endpoint, _} = WireServer.fixture(responses)
+    context = %ExStorageServiceSdk.Config{endpoint: endpoint, unsigned: true}
+    prefix = target("source", "incoming")
+    assert {:ok, inventory} = Inventory.remote(context, prefix, tmp_dir: root)
+
+    try do
+      assert Enum.map(Manifest.stream(inventory), fn entry ->
+               source = target("source", entry["key"])
+               destination = target("destination", entry["name"])
+               assert {:ok, verified} = Inventory.verify_remote(context, prefix, entry)
+
+               assert {:ok, %{mode: :server_copy, bytes: 10, source_identity: identity}} =
+                        Copy.remote_from_verified_head(
+                          context,
+                          source,
+                          context,
+                          destination,
+                          verified,
+                          input: %{"ContentType" => "application/verified"},
+                          source_input: %{
+                            "IfMatch" => verified["ETag"],
+                            "VersionId" => verified["VersionId"]
+                          },
+                          selected_source: verified
+                        )
+
+               assert identity["VersionId"] == "v+ %"
+               entry["name"]
+             end) == ~w(a b)
+    after
+      Manifest.cleanup(inventory)
+    end
+
+    assert [first_page, next_page | requests] = take_requests([])
+    assert first_page.method == "GET"
+    assert next_page.method == "GET"
+    assert next_page.target =~ "continuation-token=next"
+    assert Enum.map(requests, & &1.method) == ~w(HEAD PUT HEAD HEAD HEAD PUT HEAD HEAD)
+
+    for {key, [metadata, write, destination, recheck]} <-
+          Enum.zip(~w(a b), Enum.chunk_every(requests, 4)) do
+      assert metadata.target == "/source/incoming/#{key}"
+      assert write.target == "/destination/#{key}"
+      assert write.headers["x-amz-copy-source"] == "/source/incoming/#{key}?versionId=v%2B%20%25"
+      assert write.headers["x-amz-copy-source-if-match"] == "\"source\""
+      assert write.headers["x-amz-metadata-directive"] == "REPLACE"
+      assert write.headers["x-amz-meta-note"] == "preserved"
+      assert write.headers["content-type"] == "application/verified"
+      assert destination.target == "/destination/#{key}"
+      assert recheck.target == "/source/incoming/#{key}?versionId=v%2B%20%25"
+      assert recheck.headers["if-match"] == "\"source\""
+    end
+  end
+
+  test "verified-copy path rejects a different selected identity before any mutation" do
+    {endpoint, _} = WireServer.fixture([{200, @head, ""}])
+    context = %ExStorageServiceSdk.Config{endpoint: endpoint, unsigned: true}
+    source = target("source", "key")
+    destination = target("destination", "key")
+    entry = %{"key" => "key", "etag" => "\"source\"", "size" => 10}
+    assert {:ok, verified} = Inventory.verify_remote(context, source, entry)
+    stale_identity = Map.put(verified, "ETag", "\"older\"")
+
+    assert {:error, %Error{code: :source_changed}} =
+             Copy.remote_from_verified_head(
+               context,
+               source,
+               context,
+               destination,
+               verified,
+               selected_source: stale_identity
+             )
+
+    assert [%{method: "HEAD", target: "/source/key"}] = take_requests([])
   end
 
   test "unverified conditional deletion preserves source after a successful copy" do

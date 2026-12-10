@@ -150,6 +150,7 @@ defmodule ExStorageServiceSdk.Transfer.Coordinator do
     {:reply,
      %{
        maximum: state.maximum,
+       memory_budget: state.budget,
        active: map_size(state.held),
        bytes: state.bytes,
        queued: map_size(state.waiting),

@@ -64,8 +64,11 @@ defmodule ExStorageServiceCli.Target do
 
     if name in aliases do
       case rest do
-        [path] -> with {:ok, target} <- remote(original, path), do: {:ok, %{target | alias: name}}
-        [] -> {:ok, %__MODULE__{kind: :alias, original: original, alias: name}}
+        [path] when path != "" ->
+          with {:ok, target} <- remote(original, path), do: {:ok, %{target | alias: name}}
+
+        _ ->
+          {:ok, %__MODULE__{kind: :alias, original: original, alias: name}}
       end
     else
       invalid("Unknown or malformed alias target")

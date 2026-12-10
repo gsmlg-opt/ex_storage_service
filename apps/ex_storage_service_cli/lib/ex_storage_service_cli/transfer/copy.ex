@@ -18,7 +18,32 @@ defmodule ExStorageServiceCli.Transfer.Copy do
     with :ok <- distinct(source_context, source_target, destination_context, destination),
          {:ok, source} <-
            RemoteSource.capture(source_context, source_target.bucket, source_target.key, opts),
-         {:ok, result} <- copy_source(source, destination_context, destination, opts) do
+         do: copy_selected(source, destination_context, destination, opts)
+  end
+
+  @doc "Copies using a full source HEAD already verified by the caller for this exact object."
+  def remote_from_verified_head(
+        source_context,
+        %Target{} = source_target,
+        destination_context,
+        %Target{} = destination,
+        head,
+        opts
+      ) do
+    with :ok <- distinct(source_context, source_target, destination_context, destination),
+         {:ok, source} <-
+           RemoteSource.from_verified_head(
+             source_context,
+             source_target.bucket,
+             source_target.key,
+             head,
+             opts
+           ),
+         do: copy_selected(source, destination_context, destination, opts)
+  end
+
+  defp copy_selected(source, context, destination, opts) do
+    with {:ok, result} <- copy_source(source, context, destination, opts) do
       {:ok, Map.put(result, :source_identity, source.identity)}
     end
   end

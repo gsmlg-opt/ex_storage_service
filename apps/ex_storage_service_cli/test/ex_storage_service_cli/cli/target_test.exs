@@ -31,6 +31,28 @@ defmodule ExStorageServiceCli.TargetTest do
     assert {:error, %Error{}} = Target.parse("ess://unknown/bucket", aliases: ["prod"])
   end
 
+  test "a single trailing slash identifies the alias root without normalizing object keys" do
+    options = [aliases: ["prod"], local_exists?: fn _ -> false end]
+
+    for target <- ["prod/", "ess://prod/"] do
+      assert {:ok, %Target{kind: :alias, alias: "prod", original: ^target, bucket: nil, key: nil}} =
+               Target.parse(target, options)
+    end
+
+    assert {:error, %Error{category: :syntax, message: "S3 bucket must not be empty"}} =
+             Target.parse("ess://prod//key", options)
+
+    assert {:ok, %Target{kind: :remote, alias: "prod", bucket: "bucket", key: "a//b/"}} =
+             Target.parse("prod/bucket/a//b/", options)
+
+    assert {:error, %Error{category: :syntax}} = Target.parse("ess://unknown/", options)
+
+    collision = Keyword.put(options, :local_exists?, fn _ -> true end)
+    assert {:error, %Error{category: :syntax}} = Target.parse("prod/", collision)
+    assert {:ok, %Target{kind: :alias, alias: "prod"}} = Target.parse("ess://prod/", collision)
+    assert {:ok, %Target{kind: :local, path: "./prod/"}} = Target.parse("./prod/", collision)
+  end
+
   test "preserves platform paths and requires opt-in raw stream targets" do
     for path <- ["/tmp/a", "../a", "C:\\data\\a", "\\\\server\\share\\a"] do
       assert {:ok, %Target{kind: :local, path: ^path}} = Target.parse(path)

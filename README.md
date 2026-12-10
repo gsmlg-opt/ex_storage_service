@@ -199,6 +199,15 @@ mix do --app ex_storage_service_cli escript.build
 ./apps/ex_storage_service_cli/ess tree my-bucket
 ```
 
+For a RustFS-style workflow, configure a named endpoint once and use it in
+bucket and object paths.
+
+```bash
+ess alias set store http://localhost:9000 "$access_key" "$secret_key"
+ess ls store/
+ess cp -r ./reports/ store/my-bucket/reports/ --concurrency 4
+```
+
 Published releases can be installed with:
 
 ```bash

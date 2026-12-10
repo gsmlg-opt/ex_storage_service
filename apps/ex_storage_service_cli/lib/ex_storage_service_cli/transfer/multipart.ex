@@ -30,18 +30,22 @@ defmodule ExStorageServiceCli.Transfer.Multipart do
     with :ok <- part_options(opts),
          :ok <- Source.validate(source),
          {:ok, contract} <- select_checksum(context, opts),
-         opts = Keyword.put(opts, :checksum_contract, contract),
-         {:ok, id} <- Journal.create(root, record(context, bucket, key, source, plan, opts)) do
-      Journal.with_claim(root, id, fn claim ->
-        with {:ok, record} <- Journal.get(root, id) do
-          state = Reducer.new(plan, opts)
+         opts = Keyword.put(opts, :checksum_contract, contract) do
+      Journal.with_new_claim(
+        root,
+        record(context, bucket, key, source, plan, opts),
+        opts[:journal_create_lock],
+        fn claim ->
+          with {:ok, record} <- Journal.get(root, claim.id) do
+            state = Reducer.new(plan, opts)
 
-          case initiate(context, state, record, claim, opts) do
-            {:ok, state, record} -> run(context, source, state, record, claim, opts)
-            {:error, error, state, record} -> failed(context, error, state, record, claim, opts)
+            case initiate(context, state, record, claim, opts) do
+              {:ok, state, record} -> run(context, source, state, record, claim, opts)
+              {:error, error, state, record} -> failed(context, error, state, record, claim, opts)
+            end
           end
         end
-      end)
+      )
     end
   end
 

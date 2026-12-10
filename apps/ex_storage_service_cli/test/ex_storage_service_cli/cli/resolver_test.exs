@@ -79,17 +79,28 @@ defmodule ExStorageServiceCli.CLI.ResolverTest do
             }} =
              Resolver.resolve(upload, opts)
 
-    {:ok, list} = Parser.parse(["ls", "ess://prod"])
+    for target <- ["ess://prod", "prod/", "ess://prod/"] do
+      {:ok, list} = Parser.parse(["ls", target])
 
-    assert {:ok,
-            %{
-              legacy_args: [],
-              contexts: [%ExStorageServiceSdk.Config{endpoint: "https://prod.test"}]
-            }} =
-             Resolver.resolve(list, opts)
+      assert {:ok,
+              %{
+                targets: [%Target{kind: :alias, alias: "prod"}],
+                legacy_args: [],
+                contexts: [%ExStorageServiceSdk.Config{endpoint: "https://prod.test"}]
+              }} =
+               Resolver.resolve(list, opts)
 
-    {:ok, invalid} = Parser.parse(["mb", "ess://prod"])
-    assert {:error, %Error{category: :syntax}} = Resolver.resolve(invalid, opts)
+      for command <- [["mb", target], ["rb", target, "--force"], ["rm", target, "--recursive"]] do
+        {:ok, invalid} = Parser.parse(command)
+
+        assert {:error,
+                %Error{
+                  category: :syntax,
+                  message: "This command requires a bucket or object target"
+                }} =
+                 Resolver.resolve(invalid, opts)
+      end
+    end
   end
 
   test "missing profiles and corrupt config fail before execution", %{tmp_dir: directory} do

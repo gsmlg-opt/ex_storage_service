@@ -5,8 +5,9 @@ defmodule ExStorageServiceCli.Transfer.Journal do
   Ownership requires an available loopback TCP port. The port is a kernel mutex,
   not a service: no connections are accepted. A dedicated process owns the
   socket and monitors the claimant, so process/VM death releases ownership.
-  Hash collisions or unrelated listeners safely return journal_busy. No stale
-  lock is deleted and no timeout is used to steal a live owner's lock.
+  New journals choose an available record mutex before publication. Claims for
+  existing journals safely return journal_busy on collisions or unrelated
+  listeners. No stale lock is deleted and no timeout steals a live owner's lock.
 
   Checkpoints are bounded JSON files synced before atomic rename. A bounded
   append-only index enumerates transfers; separate events record checkpoint
@@ -23,6 +24,7 @@ defmodule ExStorageServiceCli.Transfer.Journal do
   @checksums ~w(SHA256 SHA1 CRC32 CRC32C CRC64NVME MD5)
   @max_bytes 8_388_608
   @max_line 4096
+  @create_claim_attempts 8
 
   defmodule Claim do
     @moduledoc false
@@ -30,14 +32,76 @@ defmodule ExStorageServiceCli.Transfer.Journal do
   end
 
   @doc "Creates an indexed v1 record under a private, symlink-free state directory."
-  def create(root, record) do
+  def create(root, record, invocation_lock \\ nil) do
+    with_new_claim(root, record, invocation_lock, &{:ok, &1.id})
+  end
+
+  @doc "Creates a journal with ownership held through the callback."
+  def with_new_claim(root, record, invocation_lock, function) do
+    candidates =
+      Stream.repeatedly(fn -> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower) end)
+
+    with_new_claim(root, record, invocation_lock, candidates, function)
+  end
+
+  @doc false
+  def with_new_claim(root, record, invocation_lock, candidates, function)
+      when is_function(function, 1) do
     with :ok <- validate(record),
-         {:ok, root, identity} <- prepare_root(root, true),
-         {:ok, claim} <- acquire(root, "index", identity) do
+         {:ok, claim} <- create_owned(root, record, invocation_lock, candidates),
+         do: use_claim(claim, function)
+  end
+
+  defp create_owned(root, record, invocation_lock, candidates)
+       when is_reference(invocation_lock) do
+    # Siblings wait locally before competing for the cross-process index mutex.
+    :global.trans(
+      {invocation_lock, self()},
+      fn -> create_owned(root, record, nil, candidates) end,
+      [node()]
+    )
+  end
+
+  defp create_owned(root, record, nil, candidates) do
+    with {:ok, root, identity} <- prepare_root(root, true),
+         {:ok, index} <- acquire(root, "index", identity) do
       try do
-        call(claim, {:create, record})
+        select_new_claim(index, record, candidates)
       after
-        release(claim)
+        release(index)
+      end
+    end
+  end
+
+  defp select_new_claim(index, record, candidates) do
+    unavailable = failure(:journal_busy, "Could not reserve a fresh transfer journal mutex")
+
+    candidates
+    |> Stream.take(@create_claim_attempts)
+    |> Enum.reduce_while(unavailable, fn id, previous ->
+      case publish_with_claim(index, id, record) do
+        :id_exists ->
+          {:cont, previous}
+
+        {:error, %Error{code: :journal_busy, details: %{socket_reason: :eaddrinuse}}} = error ->
+          {:cont, error}
+
+        result ->
+          {:halt, result}
+      end
+    end)
+  end
+
+  defp publish_with_claim(index, id, record) do
+    with :ok <- valid_id(id),
+         {:ok, claim} <- acquire(index.root, id, index.identity) do
+      case call(index, {:create, id, record}) do
+        :ok ->
+          {:ok, claim}
+
+        error ->
+          release(claim)
+          error
       end
     end
   end
@@ -66,12 +130,14 @@ defmodule ExStorageServiceCli.Transfer.Journal do
 
   @doc "Always releases ownership after the callback, including callback exceptions."
   def with_claim(root, id, function) when is_function(function, 1) do
-    with {:ok, claim} <- claim(root, id) do
-      try do
-        function.(claim)
-      after
-        release(claim)
-      end
+    with {:ok, claim} <- claim(root, id), do: use_claim(claim, function)
+  end
+
+  defp use_claim(claim, function) do
+    try do
+      function.(claim)
+    after
+      release(claim)
     end
   end
 
@@ -240,14 +306,19 @@ defmodule ExStorageServiceCli.Transfer.Journal do
   defp call(_claim, _operation),
     do: failure(:journal_owner, "Transfer journal claim belongs to another process")
 
-  defp owner_operation(root, "index", {:create, record}) do
-    id = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+  defp owner_operation(root, "index", {:create, id, record}) do
     record = record |> Map.put("id", id) |> Map.put("revision", 0)
     # Index first: a crash before the first checkpoint is visible as unreadable,
     # rather than silently omitting an interrupted creation from enumeration.
-    with :ok <- append_json(Path.join(root, "index.jsonl"), %{"id" => id}),
-         :ok <- persist(root, id, record),
-         do: {:ok, id}
+    with {:error, :enoent} <- File.lstat(record_path(root, id)),
+         {:error, :enoent} <- File.lstat(event_path(root, id)),
+         :ok <- append_json(Path.join(root, "index.jsonl"), %{"id" => id}) do
+      persist(root, id, record)
+    else
+      {:ok, _} -> :id_exists
+      {:error, %Error{}} = error -> error
+      _ -> failure(:journal_path, "Transfer journal paths could not be inspected")
+    end
   end
 
   defp owner_operation(root, id, {:checkpoint, record}) do

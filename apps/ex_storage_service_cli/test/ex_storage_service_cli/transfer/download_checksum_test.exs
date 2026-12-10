@@ -73,35 +73,42 @@ defmodule ExStorageServiceCli.Transfer.DownloadChecksumTest do
     assert fields["x-amz-object-attributes"] == "ObjectParts,Checksum,ETag,ObjectSize"
   end
 
-  test "a one-request budget releases data before metadata and reopens the same version", %{
-    tmp_dir: root
-  } do
+  test "a single available request slot releases data before metadata and reopens the same version",
+       %{
+         tmp_dir: root
+       } do
     parts = ["one", "two"]
     {headers, attributes} = composite(parts)
 
-    {endpoint, _} =
-      WireServer.fixture([
-        {200, headers, Enum.join(parts)},
-        {200, [], attributes},
-        {200, headers, Enum.join(parts)}
-      ])
+    for limits <- [[max_requests: 1], [max_requests: 4, memory_budget: 131_072]] do
+      {endpoint, _} =
+        WireServer.fixture([
+          {200, headers, Enum.join(parts)},
+          {200, [], attributes},
+          {200, headers, Enum.join(parts)}
+        ])
 
-    {:ok, coordinator} = Coordinator.start_link(max_requests: 1)
+      {:ok, coordinator} = Coordinator.start_link(limits)
 
-    context = %ExStorageServiceSdk.Config{
-      endpoint: endpoint,
-      unsigned: true,
-      coordinator: coordinator
-    }
+      context = %ExStorageServiceSdk.Config{
+        endpoint: endpoint,
+        unsigned: true,
+        coordinator: coordinator
+      }
 
-    assert {:ok, %{checksum: :verified}} =
-             Engine.download_file(context, "bucket", "key", Path.join(root, "download"))
+      transfer =
+        Task.async(fn ->
+          Engine.download_file(context, "bucket", "key", Path.join(root, "download"))
+        end)
 
-    assert Coordinator.stats(coordinator).high_requests == 1
-    assert_receive {:wire_request, _}
-    assert_receive {:wire_request, _}
-    assert_receive {:wire_request, %{headers: fields}}
-    assert fields["if-match"] == "\"identity\""
+      assert_receive {:wire_request, _}, 2_000
+      assert_receive {:wire_request, %{target: "/bucket/key?attributes="}}, 2_000
+      assert_receive {:wire_request, %{headers: fields}}, 2_000
+      assert fields["if-match"] == "\"identity\""
+      assert {:ok, %{checksum: :verified}} = Task.await(transfer)
+      assert Coordinator.stats(coordinator).high_requests == 1
+      GenServer.stop(coordinator)
+    end
   end
 
   test "part or object identity mismatches preserve an existing file", %{tmp_dir: root} do

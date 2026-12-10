@@ -52,8 +52,9 @@ defmodule ExStorageServiceSdk.XmlParser do
   end
 
   @doc false
-  def decode_list_objects(xml) do
-    with {:ok, doc} <- document(xml, "ListBucketResult") do
+  def decode_list_objects(xml, opts \\ []) do
+    with {:ok, doc} <- document(xml, "ListBucketResult"),
+         {:ok, is_truncated, next_token} <- list_pagination(doc, opts[:strict_pagination] == true) do
       contents =
         XML.children(doc, "Contents")
         |> Enum.map(fn elem ->
@@ -71,14 +72,6 @@ defmodule ExStorageServiceSdk.XmlParser do
         |> Enum.map(fn elem ->
           XML.child_text(elem, "Prefix")
         end)
-
-      is_truncated = XML.child_text(doc, "IsTruncated") == "true"
-
-      next_token =
-        case XML.child_text(doc, "NextContinuationToken") do
-          "" -> nil
-          value -> value
-        end
 
       key_count = XML.child_text(doc, "KeyCount") |> parse_integer()
 
@@ -116,6 +109,28 @@ defmodule ExStorageServiceSdk.XmlParser do
   end
 
   # Private helpers
+
+  defp list_pagination(doc, true) do
+    completion = Enum.map(XML.children(doc, "IsTruncated"), &pagination_text/1)
+    tokens = Enum.map(XML.children(doc, "NextContinuationToken"), &pagination_text/1)
+
+    case {completion, tokens} do
+      {["true"], [token]} when is_binary(token) and token != "" -> {:ok, true, token}
+      {["true"], empty} when empty in [[], [""]] -> {:ok, true, nil}
+      {["false"], empty} when empty in [[], [""]] -> {:ok, false, nil}
+      _ -> {:error, Error.new(:protocol, "Invalid object listing pagination metadata")}
+    end
+  end
+
+  defp list_pagination(doc, false) do
+    truncated = XML.child_text(doc, "IsTruncated") == "true"
+    token = XML.child_text(doc, "NextContinuationToken")
+    {:ok, truncated, if(token == "", do: nil, else: token)}
+  end
+
+  defp pagination_text(%XML.Node{content: content}) do
+    if Enum.all?(content, &is_binary/1), do: IO.iodata_to_binary(content), else: :invalid
+  end
 
   defp document(xml, expected) do
     with {:ok, doc} <- XML.parse(xml) do
