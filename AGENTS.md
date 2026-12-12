@@ -317,7 +317,8 @@ enforces decoded object size.
   `ESS_DATA_ROOT` remains the compatibility fallback for split roots.
   `ESS_RA_ROOT` is retained as a legacy embedding compatibility value but is
   not used by Concord 3. Require Concord `~> 3.2.0` with matching VSR/ExTurso
-  packages; the umbrella lock selects 3.2.0, including owned normal multi-voter
+  packages. The umbrella lock selects 3.2.1. Its optional ExTurso Ecto migration
+  helper is outside ESS's runtime paths. The cohort retains owned normal multi-voter
   write/apply and singleton-heartbeat transitions (Concord #105), plus normal
   multi-voter reads/barriers and late acknowledgements (Concord #112).
   Recovery, state-transfer and different-view paths retain exhaustive validation.

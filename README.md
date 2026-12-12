@@ -792,8 +792,10 @@ with existing metadata, retain a complete backup of the old metadata state and p
 explicit export/restore boundary; starting the new binary creates or recovers
 only the VSR state under `ESS_METADATA_ROOT`.
 
-The core requires Concord `~> 3.2.0`; the lockfile selects matching Concord,
-Viewstamped Replication and ExTurso 3.2.0 packages. They retain the 3.1.2 fixes for
+The core requires Concord `~> 3.2.0`. The lockfile selects matching Concord,
+Viewstamped Replication and ExTurso 3.2.1 packages. The patch adds an optional
+ExTurso Ecto migration helper. ESS uses the same Concord, VSR and native Turso
+runtime code as 3.2.0. The packages retain the 3.1.2 fixes for
 committed-prefix transition validation, primary-discovery read deadlines, native
 range pagination and new-backup checksum portability. Version 3.1.4 makes supported
 direct put/delete compatibility-view and observer updates incremental and bounds
