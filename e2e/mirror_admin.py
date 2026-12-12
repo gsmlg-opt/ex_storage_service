@@ -16,7 +16,7 @@ class Page(HTMLParser):
         super().__init__()
         self.csrf = None
         self.live = None
-        self.user_paths = []
+        self.users = []
         self.key_ids = set()
         self.feed(html)
 
@@ -28,8 +28,9 @@ class Page(HTMLParser):
             self.csrf = attrs["content"]
         if "data-phx-main" in attrs:
             self.live = attrs
-        if tag == "a" and attrs.get("href", "").startswith("/users/"):
-            self.user_paths.append(attrs["href"])
+        # React renders the detail links from this snapshot after the initial GET.
+        if attrs.get("id") == "users-grid":
+            self.users.extend(json.loads(attrs["data-initial"])["rows"])
         if attrs.get("phx-click") == "deactivate_key":
             self.key_ids.add(attrs["phx-value-key-id"])
 
@@ -156,9 +157,11 @@ def check_admin_portals(pair, nodes, require):
     username = f"mirror-admin-{pair.run_id}"
     a.submit("/users", "create_user", {"name": username})
     _, html = b.request("/users")
-    user_paths = Page(html).user_paths
-    require(username in html and len(user_paths) == 1, "created IAM user was not listed on the peer")
-    user_path = user_paths[0]
+    users = Page(html).users
+    require(len(users) == 1 and users[0]["name"] == username
+            and users[0]["href"] == f'/users/{users[0]["id"]}',
+            "created IAM user was not listed on the peer")
+    user_path = users[0]["href"]
     b.submit(user_path, "create_key")
     key_ids = [Page(portal.request(user_path)[1]).key_ids for portal in (a, b)]
     require(len(key_ids[0]) == 1 and key_ids[0] == key_ids[1],
