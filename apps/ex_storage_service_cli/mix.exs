@@ -7,7 +7,7 @@ end
 defmodule ExStorageServiceCli.MixProject do
   use Mix.Project
 
-  @version "0.10.5"
+  @version "0.10.6"
   @source_url "https://github.com/gsmlg-opt/ex_storage_service"
 
   def project do
