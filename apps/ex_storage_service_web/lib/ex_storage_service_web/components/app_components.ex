@@ -4,6 +4,22 @@ defmodule ExStorageServiceWeb.AppComponents do
   """
   use Phoenix.Component
 
+  attr :value, :string, default: nil
+
+  def grid_timestamp(assigns) do
+    display =
+      case DateTime.from_iso8601(assigns.value || "") do
+        {:ok, datetime, _} -> Calendar.strftime(datetime, "%Y-%m-%d %H:%M:%S")
+        _ -> assigns.value || "—"
+      end
+
+    assigns = assign(assigns, :display, display)
+
+    ~H"""
+    <time datetime={@value} title={@value}>{@display}</time>
+    """
+  end
+
   attr :class, :string, default: nil
 
   slot :subtitle

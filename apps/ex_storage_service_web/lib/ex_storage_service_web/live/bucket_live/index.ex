@@ -4,26 +4,22 @@ defmodule ExStorageServiceWeb.BucketLive.Index do
   alias ExStorageService.BucketValidator
   alias ExStorageService.Metadata
   alias ExStorageService.Storage.Engine
+  alias ExStorageServiceWeb.AdminGrid
 
-  @columns [
+  @columns [AdminGrid.name_column("Bucket name"), AdminGrid.created_column("created")]
+  @row_actions [
+    %{name: "open", label: "Overview", description: "View bucket details.", icon: "open"},
     %{
-      id: "name",
-      field: "name",
-      label: "Bucket name",
-      valueType: "text",
-      searchable: true,
-      filter: %{operators: ["contains", "eq"]},
-      sort: %{},
-      renderer: "bucketLink"
+      name: "files",
+      label: "Browse files",
+      description: "Browse objects and folders.",
+      icon: "files"
     },
     %{
-      id: "created",
-      field: "created",
-      label: "Created (UTC)",
-      valueType: "timestamp",
-      filter: %{operators: ["range", "gte", "lte"]},
-      sort: %{},
-      renderer: "utcTimestamp"
+      name: "settings",
+      label: "Bucket settings",
+      description: "Manage this bucket.",
+      icon: "settings"
     }
   ]
 
@@ -32,10 +28,8 @@ defmodule ExStorageServiceWeb.BucketLive.Index do
     socket =
       socket
       |> assign(:page_title, "Buckets")
-      |> assign(:buckets, [])
-      |> assign(:columns, @columns)
-      |> assign(:grid_request, nil)
-      |> assign(:grid_revision, 0)
+      |> AdminGrid.init()
+      |> assign(columns: @columns, row_actions: @row_actions)
       |> assign(:new_bucket_name, "")
       |> assign(:create_error, nil)
       |> assign(:show_create_modal, false)
@@ -51,31 +45,40 @@ defmodule ExStorageServiceWeb.BucketLive.Index do
   @impl true
   def handle_event(
         "bucket_grid",
+        %{"id" => "buckets-grid", "type" => "toolbar", "value" => %{"action" => "create"}},
+        socket
+      ) do
+    {:noreply, assign(socket, show_create_modal: true, new_bucket_name: "", create_error: nil)}
+  end
+
+  def handle_event(
+        "bucket_grid",
         %{
           "id" => "buckets-grid",
-          "type" => type,
-          "instanceId" => instance,
-          "requestId" => request_id
-        } = event,
+          "type" => "row",
+          "value" => %{"rowId" => name, "action" => action}
+        },
         socket
       )
-      when type in ["sync", "query", "refresh"] and is_binary(instance) and is_integer(request_id) do
-    request = Map.take(event, ["id", "instanceId", "requestId"])
-    socket = assign(socket, :grid_request, request)
+      when action in ["open", "files", "settings"] do
+    if Enum.any?(socket.assigns.grid_rows, &(&1.name == name)) do
+      path =
+        case action do
+          "open" -> ~p"/buckets/#{name}"
+          "files" -> ~p"/buckets/#{name}/files"
+          "settings" -> ~p"/buckets/#{name}/settings"
+        end
 
-    case type do
-      "sync" -> {:noreply, publish_buckets(socket)}
-      "refresh" -> {:noreply, load_buckets(socket)}
-      "query" -> {:noreply, socket}
+      {:noreply, push_navigate(socket, to: path)}
+    else
+      {:noreply, socket}
     end
   end
 
-  # Column settings and filters belong to the client-side grid.
-  def handle_event("bucket_grid", _event, socket), do: {:noreply, socket}
+  def handle_event("bucket_grid", %{"id" => "buckets-grid"} = event, socket),
+    do: AdminGrid.handle_event(socket, event, &load_buckets/1)
 
-  def handle_event("open_create_modal", _params, socket) do
-    {:noreply, assign(socket, show_create_modal: true, new_bucket_name: "", create_error: nil)}
-  end
+  def handle_event("bucket_grid", _event, socket), do: {:noreply, socket}
 
   def handle_event("close_create_modal", _params, socket) do
     {:noreply, assign(socket, show_create_modal: false, create_error: nil)}
@@ -157,28 +160,6 @@ defmodule ExStorageServiceWeb.BucketLive.Index do
       <.header>
         Buckets
         <:subtitle>Manage S3 storage buckets</:subtitle>
-        <:actions>
-          <button
-            id="open-create-bucket-btn"
-            type="button"
-            class="btn btn-primary btn-sm gap-2"
-            phx-click="open_create_modal"
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-            Create Bucket
-          </button>
-        </:actions>
       </.header>
 
       <%!-- Modal overlay: pure LiveView, no Shadow DOM, phx-submit works --%>
@@ -267,69 +248,39 @@ defmodule ExStorageServiceWeb.BucketLive.Index do
         </div>
       </div>
 
-      <.dm_data_grid
+      <AdminGrid.grid
         id="buckets-grid"
         event="bucket_grid"
         label="Storage buckets"
-        class="mt-6 min-w-0"
         columns={@columns}
         row_id="name"
-        rows={@buckets}
-        search={%{label: "Search buckets", placeholder: "Search bucket names"}}
-        default_query={%{pageSize: 10}}
-        page_sizes={[10, 25, 50]}
-        show_total="range"
-        density="compact"
-        font_size={13}
-        refreshable
-        selectable={false}
-        row_actions={false}
+        rows={@grid_rows}
+        row_actions={@row_actions}
+        create_label="Create bucket"
+        search_placeholder="Search buckets"
         empty_message="No buckets to display."
+        error={@grid_error}
       />
     </div>
     """
   end
 
   defp load_buckets(socket) do
-    buckets =
-      case Metadata.list_buckets() do
-        {:ok, list} ->
-          list
-          |> Enum.map(fn bucket ->
+    case Metadata.list_buckets() do
+      {:ok, list} ->
+        rows =
+          Enum.map(list, fn bucket ->
             %{
               name: bucket.name,
-              created: grid_timestamp(bucket.creation_date),
+              created: AdminGrid.timestamp(bucket.creation_date),
               href: ~p"/buckets/#{bucket.name}"
             }
           end)
-          |> Enum.sort_by(& &1.name)
 
-        _ ->
-          []
-      end
+        AdminGrid.load(socket, rows)
 
-    socket |> assign(:buckets, buckets) |> publish_buckets()
-  end
-
-  defp publish_buckets(%{assigns: %{grid_request: nil}} = socket), do: socket
-
-  defp publish_buckets(socket) do
-    revision = socket.assigns.grid_revision + 1
-
-    socket
-    |> assign(:grid_revision, revision)
-    |> push_snapshot(socket.assigns.grid_request, revision, %{
-      rows: socket.assigns.buckets,
-      loading: false
-    })
-  end
-
-  defp grid_timestamp(nil), do: nil
-
-  defp grid_timestamp(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, date, _offset} -> date |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
-      _ -> value
+      _ ->
+        AdminGrid.error(socket, "Could not load buckets.")
     end
   end
 

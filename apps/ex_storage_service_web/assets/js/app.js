@@ -11,7 +11,7 @@ let liveSocket = new LiveSocket("/live", Socket, {
   hooks: {
     ...DuskmoonHooks,
     DuskmoonDataGrid: lazyHook(
-      () => import("./bucket_grid.js").then(module => module.bucketGrid),
+      () => import("./admin_grid.js").then(module => module.adminGrid),
       { events: ["data_grid.update"] }
     )
   }

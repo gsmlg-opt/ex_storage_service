@@ -55,10 +55,10 @@ defmodule ExStorageServiceWeb.AuditLive.Index do
           aria-label="Audit log table viewport"
           tabindex="0"
         >
-          <table class="table table-hover min-w-[42rem]" aria-label="Audit log events">
+          <table class="table table-hover min-w-[48rem]" aria-label="Audit log events">
             <thead>
               <tr>
-                <th scope="col">Timestamp</th>
+                <th scope="col">Timestamp (UTC)</th>
                 <th scope="col">Actor</th>
                 <th scope="col">Action</th>
                 <th scope="col">Target</th>
@@ -68,15 +68,15 @@ defmodule ExStorageServiceWeb.AuditLive.Index do
             <tbody>
               <tr :for={event <- @events}>
                 <td class="whitespace-nowrap tabular-nums text-on-surface-variant">
-                  {event.timestamp}
+                  <.grid_timestamp value={event.timestamp} />
                 </td>
-                <td class="break-all font-mono">{event.actor}</td>
+                <td class="min-w-24 break-all font-mono">{event.actor}</td>
                 <td>
                   <span class="badge badge-sm badge-soft badge-info whitespace-nowrap">
                     {event.action}
                   </span>
                 </td>
-                <td class="break-all font-mono text-on-surface-variant">{event.target}</td>
+                <td class="min-w-40 break-all font-mono text-on-surface-variant">{event.target}</td>
                 <td class="text-on-surface-variant">
                   <%= if event.details != %{} do %>
                     <code class="inline-block max-w-96 break-all rounded bg-surface-container px-2 py-1 text-xs">
@@ -96,30 +96,34 @@ defmodule ExStorageServiceWeb.AuditLive.Index do
           <p>No audit events recorded.</p>
         </div>
 
-        <footer class="data-grid-pagination flex-wrap py-2">
-          <p class="data-grid-pagination-summary text-xs" aria-live="polite">
+        <footer class="data-grid-pagination">
+          <p class="data-grid-pagination-summary" aria-live="polite">
             {length(@events)} {if length(@events) == 1, do: "event", else: "events"}
           </p>
           <nav
             :if={@has_more || @page > 1}
-            class="data-grid-toolbar-extra ml-auto"
+            class="pagination pagination-sm pagination-outlined"
             aria-label="Audit log pages"
           >
             <.dm_link
               :if={@page > 1}
               patch={~p"/audit?#{%{page: @page - 1}}"}
-              class="btn btn-sm btn-ghost"
+              class="pagination-prev"
+              aria-label="Previous page"
+              title="Previous page"
             >
-              Previous page
+              <.dm_mdi name="chevron-left" />
             </.dm_link>
-            <.dm_btn
+            <button
               :if={@has_more}
               type="button"
               phx-click="load_more"
-              class="btn-sm"
+              class="pagination-next"
+              aria-label="Load more events"
+              title="Load more events"
             >
-              Load more
-            </.dm_btn>
+              <.dm_mdi name="chevron-down" />
+            </button>
           </nav>
         </footer>
       </section>

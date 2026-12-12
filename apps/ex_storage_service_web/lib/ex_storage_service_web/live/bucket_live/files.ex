@@ -266,7 +266,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
               <tr>
                 <th scope="col">Name</th>
                 <th scope="col" class="table-numeric w-24">Size</th>
-                <th scope="col" class="w-44">Last modified</th>
+                <th scope="col" class="w-44">Last modified (UTC)</th>
                 <th
                   :if={is_nil(@cloud_cache)}
                   scope="col"
@@ -293,7 +293,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
                 <td>
                   <button
                     type="button"
-                    class="flex w-full items-center gap-2 text-left font-medium text-primary hover:underline"
+                    class="flex w-full items-center gap-2 text-left font-medium text-on-surface hover:underline"
                     phx-click="navigate_folder"
                     phx-value-prefix={folder}
                   >
@@ -324,24 +324,29 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
                   {format_size(obj[:size] || 0)}
                 </td>
                 <td class="whitespace-nowrap text-on-surface-variant">
-                  {obj[:updated_at] || obj[:last_modified] || obj[:created_at]}
+                  <.grid_timestamp value={obj[:updated_at] || obj[:last_modified] || obj[:created_at]} />
                 </td>
                 <td
                   :if={is_nil(@cloud_cache)}
                   class="data-grid-actions-cell table-pin-right"
                   data-pin-edge
                 >
-                  <.dm_btn
-                    type="button"
-                    class="btn-xs btn-error"
-                    variant="ghost"
-                    aria-label={"Delete #{display_file_name(obj.key, @prefix)}"}
-                    phx-click="open_confirm_modal"
-                    phx-value-key={obj.key}
-                    phx-value-name={display_file_name(obj.key, @prefix)}
-                  >
-                    Delete
-                  </.dm_btn>
+                  <div class="data-grid-row-actions">
+                    <.dm_btn
+                      type="button"
+                      size="xs"
+                      shape="square"
+                      variant="ghost"
+                      class="btn-error"
+                      title="Delete object"
+                      aria-label={"Delete #{display_file_name(obj.key, @prefix)}"}
+                      phx-click="open_confirm_modal"
+                      phx-value-key={obj.key}
+                      phx-value-name={display_file_name(obj.key, @prefix)}
+                    >
+                      <.dm_mdi name="trash-can-outline" class="size-3.5" />
+                    </.dm_btn>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -373,34 +378,45 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
           <% true -> %>
         <% end %>
 
-        <footer class="data-grid-pagination flex-wrap py-2">
-          <p class="data-grid-pagination-summary text-xs" aria-live="polite">
+        <footer class="data-grid-pagination">
+          <p class="data-grid-pagination-summary" aria-live="polite">
             {length(@folders)} {if length(@folders) == 1, do: "folder", else: "folders"}, {length(
               @objects
             )} {if length(@objects) == 1, do: "file", else: "files"}
           </p>
-          <nav aria-label="File pages" class="data-grid-toolbar-extra ml-auto">
+          <nav aria-label="File pages" class="pagination pagination-sm pagination-outlined">
             <.dm_link
               :if={@continuation_token}
               id="first-file-page"
               patch={~p"/buckets/#{@bucket_name}/files?#{%{prefix: @prefix}}"}
-              class="btn btn-sm btn-ghost"
+              class="pagination-prev"
+              aria-label="First page"
+              title="First page"
             >
-              First page
+              <.dm_mdi name="page-first" />
             </.dm_link>
-            <.dm_btn id="refresh-files" type="button" phx-click="refresh_files" class="btn-sm">
-              Refresh
-            </.dm_btn>
             <.dm_link
               :if={@next_continuation_token}
               id="next-file-page"
               patch={
                 ~p"/buckets/#{@bucket_name}/files?#{%{prefix: @prefix, continuation_token: @next_continuation_token}}"
               }
-              class="btn btn-sm btn-primary"
+              class="pagination-next"
+              aria-label="Next page"
+              title="Next page"
             >
-              Next page
+              <.dm_mdi name="chevron-right" />
             </.dm_link>
+            <button
+              id="refresh-files"
+              type="button"
+              phx-click="refresh_files"
+              class="pagination-item"
+              aria-label="Refresh files"
+              title="Refresh files"
+            >
+              <.dm_mdi name="refresh" />
+            </button>
           </nav>
         </footer>
       </section>

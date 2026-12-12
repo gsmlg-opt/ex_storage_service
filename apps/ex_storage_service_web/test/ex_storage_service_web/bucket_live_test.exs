@@ -162,7 +162,20 @@ defmodule ExStorageServiceWeb.BucketLiveTest do
     refute has_element?(view, "button[phx-value-key=z-last]")
     assert has_element?(view, "#files-grid .data-grid-viewport[tabindex='0']")
     assert has_element?(view, "#files-grid .data-grid-pagination-summary", "100 files")
-    assert has_element?(view, "#files-grid .data-grid-pagination #next-file-page")
+
+    assert has_element?(
+             view,
+             "#files-grid .data-grid-pagination #next-file-page[aria-label='Next page']"
+           )
+
+    assert has_element?(view, "#files-grid #refresh-files[aria-label='Refresh files'] svg")
+
+    assert has_element?(
+             view,
+             "#files-grid .data-grid-row-actions button[aria-label='Delete a-001'] svg"
+           )
+
+    assert has_element?(view, "#files-grid time[datetime][title]")
 
     view |> element("#next-file-page") |> render_click()
     page_path = assert_patch(view)

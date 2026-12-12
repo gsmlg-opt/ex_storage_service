@@ -1,8 +1,36 @@
 defmodule ExStorageServiceWeb.PolicyLive.Index do
   use ExStorageServiceWeb, :live_view
 
-  alias ExStorageService.IAM.Policy
   alias ExStorageService.IAM.Audit
+  alias ExStorageService.IAM.Policy
+  alias ExStorageServiceWeb.AdminGrid
+
+  @columns [
+    AdminGrid.name_column(),
+    AdminGrid.id_column(),
+    %{
+      id: "statement_count",
+      field: "statement_count",
+      label: "Statements",
+      valueType: "number",
+      width: 132,
+      align: "right",
+      filter: %{operators: ["eq", "gte", "lte"]},
+      sort: %{}
+    },
+    AdminGrid.created_column("created_at")
+  ]
+
+  @row_actions [
+    %{name: "open", label: "Open policy", description: "View policy details", icon: "open"},
+    %{
+      name: "delete",
+      label: "Delete policy",
+      description: "Permanently delete this policy",
+      icon: "delete",
+      danger: true
+    }
+  ]
 
   @templates %{
     "ReadOnly" => :read_only_statements,
@@ -15,7 +43,8 @@ defmodule ExStorageServiceWeb.PolicyLive.Index do
     socket =
       socket
       |> assign(:page_title, "Policies")
-      |> assign(:policies, [])
+      |> AdminGrid.init()
+      |> assign(columns: @columns, row_actions: @row_actions)
       |> assign(:policy_name, "")
       |> assign(:template, "ReadOnly")
       |> assign(:bucket_name, "")
@@ -38,16 +67,35 @@ defmodule ExStorageServiceWeb.PolicyLive.Index do
   end
 
   @impl true
-  def handle_event("open_create_modal", _params, socket) do
-    {:noreply,
-     assign(socket,
-       show_create_modal: true,
-       policy_name: "",
-       template: "ReadOnly",
-       bucket_name: "",
-       create_error: nil
-     )}
+  def handle_event(
+        "policy_grid",
+        %{"id" => "policies-grid", "type" => "toolbar", "value" => %{"action" => "create"}},
+        socket
+      ) do
+    open_create_modal(socket)
   end
+
+  def handle_event(
+        "policy_grid",
+        %{
+          "id" => "policies-grid",
+          "type" => "row",
+          "value" => %{"action" => action, "rowId" => id}
+        },
+        socket
+      ) do
+    case {action, Enum.find(socket.assigns.grid_rows, &(&1.id == id))} do
+      {"open", %{href: href}} -> {:noreply, push_navigate(socket, to: href)}
+      {"delete", %{} = policy} -> open_delete_confirmation(socket, policy)
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("policy_grid", %{"id" => "policies-grid"} = event, socket) do
+    AdminGrid.handle_event(socket, event, &load_policies/1)
+  end
+
+  def handle_event("policy_grid", _event, socket), do: {:noreply, socket}
 
   def handle_event("close_create_modal", _params, socket) do
     {:noreply, assign(socket, show_create_modal: false, create_error: nil)}
@@ -99,17 +147,6 @@ defmodule ExStorageServiceWeb.PolicyLive.Index do
         end
       end
     end
-  end
-
-  def handle_event("open_confirm_delete", %{"id" => policy_id}, socket) do
-    {:noreply,
-     assign(socket,
-       show_confirm_modal: true,
-       confirm_title: "Delete Policy",
-       confirm_message: "Delete this policy? This cannot be undone.",
-       confirm_event: "confirm_delete_policy",
-       confirm_params: %{"id" => policy_id}
-     )}
   end
 
   def handle_event("close_confirm_modal", _params, socket) do
@@ -254,112 +291,18 @@ defmodule ExStorageServiceWeb.PolicyLive.Index do
         </div>
       </div>
 
-      <section
+      <AdminGrid.grid
         id="policies-grid"
-        class="data-grid table-compact table-font-13 mt-6"
-        data-grid-id="policies"
-        data-pinned-actions
-        aria-label="IAM policies"
-      >
-        <div class="data-grid-toolbar">
-          <p class="text-on-surface-variant" aria-live="polite">
-            {length(@policies)} {if length(@policies) == 1, do: "policy", else: "policies"}
-          </p>
-          <.dm_btn
-            id="open-create-policy-btn"
-            type="button"
-            variant="primary"
-            size="sm"
-            class="gap-2"
-            phx-click="open_create_modal"
-          >
-            <.dm_mdi name="plus" class="size-4" /> Create Policy
-          </.dm_btn>
-        </div>
-        <div
-          class="data-grid-viewport max-h-[32rem]"
-          role="region"
-          aria-label="Policies table viewport"
-          tabindex="0"
-        >
-          <table class="table table-hover min-w-[38rem]">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">ID</th>
-                <th scope="col" class="table-numeric">Statements</th>
-                <th scope="col">Created</th>
-                <th scope="col" class="data-grid-actions-cell table-pin-right w-24" data-pin-edge>
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <%= for policy <- @policies do %>
-                <tr>
-                  <td>
-                    <.link
-                      navigate={~p"/policies/#{policy.id}"}
-                      class="break-all font-medium text-primary hover:underline"
-                    >
-                      {policy.name}
-                    </.link>
-                  </td>
-                  <td class="break-all font-mono text-on-surface-variant">{policy.id}</td>
-                  <td class="table-numeric text-on-surface-variant">{length(policy.statements)}</td>
-                  <td class="whitespace-nowrap tabular-nums text-on-surface-variant">
-                    {policy.created_at}
-                  </td>
-                  <td class="data-grid-actions-cell table-pin-right" data-pin-edge>
-                    <.dm_tooltip
-                      :let={trigger}
-                      id={"policy-delete-#{policy.id}"}
-                      content="Delete"
-                    >
-                      <button
-                        {trigger}
-                        type="button"
-                        class="btn btn-ghost btn-error btn-square btn-sm"
-                        phx-click="open_confirm_delete"
-                        phx-value-id={policy.id}
-                        aria-label={"Delete #{policy.name}"}
-                      >
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          class="w-4 h-4"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        >
-                          <polyline points="3 6 5 6 21 6" />
-                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                        </svg>
-                      </button>
-                    </.dm_tooltip>
-                  </td>
-                </tr>
-              <% end %>
-            </tbody>
-          </table>
-        </div>
-
-        <div :if={@policies == []} class="data-grid-state text-on-surface-variant">
-          <.dm_mdi name="file-document-outline" />
-          <p>No policies yet.</p>
-          <.dm_btn
-            id="empty-state-create-policy-btn"
-            type="button"
-            variant="primary"
-            size="sm"
-            phx-click="open_create_modal"
-          >
-            Create your first policy
-          </.dm_btn>
-        </div>
-      </section>
+        event="policy_grid"
+        label="IAM policies"
+        columns={@columns}
+        rows={@grid_rows}
+        create_label="Create policy"
+        search_placeholder="Search policies"
+        empty_message="No policies to display."
+        row_actions={@row_actions}
+        error={@grid_error}
+      />
 
       <.confirm_modal
         show={@show_confirm_modal}
@@ -373,13 +316,46 @@ defmodule ExStorageServiceWeb.PolicyLive.Index do
     """
   end
 
-  defp load_policies(socket) do
-    policies =
-      case Policy.list_policies() do
-        {:ok, list} -> list
-        _ -> []
-      end
+  defp open_create_modal(socket) do
+    {:noreply,
+     assign(socket,
+       show_create_modal: true,
+       policy_name: "",
+       template: "ReadOnly",
+       bucket_name: "",
+       create_error: nil
+     )}
+  end
 
-    assign(socket, :policies, policies)
+  defp open_delete_confirmation(socket, policy) do
+    {:noreply,
+     assign(socket,
+       show_confirm_modal: true,
+       confirm_title: "Delete Policy",
+       confirm_message: "Delete \"#{policy.name}\"? This cannot be undone.",
+       confirm_event: "confirm_delete_policy",
+       confirm_params: %{"id" => policy.id}
+     )}
+  end
+
+  defp load_policies(socket) do
+    case Policy.list_policies() do
+      {:ok, policies} ->
+        rows =
+          Enum.map(policies, fn policy ->
+            %{
+              id: policy.id,
+              name: policy.name,
+              href: ~p"/policies/#{policy.id}",
+              statement_count: length(policy.statements),
+              created_at: AdminGrid.timestamp(policy.created_at)
+            }
+          end)
+
+        AdminGrid.load(socket, rows)
+
+      _ ->
+        AdminGrid.error(socket, "Could not load policies.")
+    end
   end
 end

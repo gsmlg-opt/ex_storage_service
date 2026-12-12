@@ -1,16 +1,67 @@
 defmodule ExStorageServiceWeb.UserLive.Index do
   use ExStorageServiceWeb, :live_view
 
-  alias ExStorageService.IAM.User
   alias ExStorageService.IAM.AccessKey
   alias ExStorageService.IAM.Audit
+  alias ExStorageService.IAM.User
+  alias ExStorageServiceWeb.AdminGrid
+
+  @columns [
+    AdminGrid.name_column(),
+    AdminGrid.id_column(),
+    %{
+      id: "status",
+      field: "status",
+      label: "Status",
+      valueType: "enum",
+      width: 132,
+      filter: %{
+        operators: ["eq"],
+        presentation: "radio",
+        options: [
+          %{value: "active", label: "Active"},
+          %{value: "suspended", label: "Suspended"}
+        ]
+      },
+      sort: %{},
+      renderer: "userStatus"
+    },
+    %{
+      id: "key_count",
+      field: "key_count",
+      label: "Keys",
+      valueType: "number",
+      width: 108,
+      align: "right",
+      filter: %{operators: ["eq", "gte", "lte"]},
+      sort: %{}
+    }
+  ]
+
+  @row_actions [
+    %{name: "open", label: "Open user", description: "View user details", icon: "open"},
+    %{
+      name: "status",
+      label: "Change status",
+      description: "Suspend or activate this user",
+      icon: "status"
+    },
+    %{
+      name: "delete",
+      label: "Delete user",
+      description: "Permanently delete this user",
+      icon: "delete",
+      danger: true
+    }
+  ]
 
   @impl true
   def mount(_params, _session, socket) do
     socket =
       socket
       |> assign(:page_title, "Users")
-      |> assign(:users, [])
+      |> AdminGrid.init()
+      |> assign(columns: @columns, row_actions: @row_actions)
       |> assign(:new_user_name, "")
       |> assign(:create_error, nil)
       |> assign(:show_create_modal, false)
@@ -33,9 +84,42 @@ defmodule ExStorageServiceWeb.UserLive.Index do
   end
 
   @impl true
-  def handle_event("open_create_modal", _params, socket) do
-    {:noreply, assign(socket, show_create_modal: true, new_user_name: "", create_error: nil)}
+  def handle_event(
+        "user_grid",
+        %{"id" => "users-grid", "type" => "toolbar", "value" => %{"action" => "create"}},
+        socket
+      ) do
+    open_create_modal(socket)
   end
+
+  def handle_event(
+        "user_grid",
+        %{"id" => "users-grid", "type" => "row", "value" => %{"action" => action, "rowId" => id}},
+        socket
+      ) do
+    case {action, Enum.find(socket.assigns.grid_rows, &(&1.id == id))} do
+      {"open", %{href: href}} ->
+        {:noreply, push_navigate(socket, to: href)}
+
+      {"delete", %{} = user} ->
+        open_confirmation(socket, "delete", user)
+
+      {"status", %{status: "active"} = user} ->
+        open_confirmation(socket, "suspend", user)
+
+      {"status", %{id: user_id, status: "suspended"}} ->
+        activate_user(socket, user_id)
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("user_grid", %{"id" => "users-grid"} = event, socket) do
+    AdminGrid.handle_event(socket, event, &load_users/1)
+  end
+
+  def handle_event("user_grid", _event, socket), do: {:noreply, socket}
 
   def handle_event("close_create_modal", _params, socket) do
     {:noreply, assign(socket, show_create_modal: false, create_error: nil)}
@@ -65,32 +149,6 @@ defmodule ExStorageServiceWeb.UserLive.Index do
           {:noreply, assign(socket, :create_error, "Failed to create user: #{inspect(reason)}")}
       end
     end
-  end
-
-  def handle_event("open_confirm_modal", params, socket) do
-    {title, message, event, label, style} =
-      case params["action"] do
-        "suspend" ->
-          {"Suspend User", "Suspend this user?", "confirm_suspend_user", "Suspend", "warning"}
-
-        "delete" ->
-          {"Delete User", "Permanently delete this user? This cannot be undone.",
-           "confirm_delete_user", "Delete", "error"}
-
-        _ ->
-          {"Confirm", "Are you sure?", "", "Confirm", "error"}
-      end
-
-    {:noreply,
-     assign(socket,
-       show_confirm_modal: true,
-       confirm_title: title,
-       confirm_message: message,
-       confirm_event: event,
-       confirm_params: %{"id" => params["id"]},
-       confirm_label: label,
-       confirm_style: style
-     )}
   end
 
   def handle_event("close_confirm_modal", _params, socket) do
@@ -138,17 +196,6 @@ defmodule ExStorageServiceWeb.UserLive.Index do
          socket
          |> assign(show_confirm_modal: false)
          |> put_flash(:error, "Failed to delete user: #{inspect(reason)}")}
-    end
-  end
-
-  def handle_event("activate_user", %{"id" => user_id}, socket) do
-    case User.activate_user(user_id) do
-      {:ok, _} ->
-        Audit.log_event("root", :activate_user, user_id)
-        {:noreply, socket |> put_flash(:info, "User activated") |> load_users()}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Failed: #{inspect(reason)}")}
     end
   end
 
@@ -241,180 +288,18 @@ defmodule ExStorageServiceWeb.UserLive.Index do
         </div>
       </div>
 
-      <section
+      <AdminGrid.grid
         id="users-grid"
-        class="data-grid table-compact table-font-13 mt-6"
-        data-grid-id="users"
-        data-pinned-actions
-        aria-label="IAM users"
-      >
-        <div class="data-grid-toolbar">
-          <p class="text-on-surface-variant" aria-live="polite">
-            {length(@users)} {if length(@users) == 1, do: "user", else: "users"}
-          </p>
-          <.dm_btn
-            id="open-create-user-btn"
-            type="button"
-            variant="primary"
-            size="sm"
-            class="gap-2"
-            phx-click="open_create_modal"
-          >
-            <.dm_mdi name="plus" class="size-4" /> Create User
-          </.dm_btn>
-        </div>
-        <div
-          class="data-grid-viewport max-h-[32rem]"
-          role="region"
-          aria-label="Users table viewport"
-          tabindex="0"
-        >
-          <table class="table table-hover min-w-[38rem]">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">ID</th>
-                <th scope="col">Status</th>
-                <th scope="col" class="table-numeric">Keys</th>
-                <th scope="col" class="data-grid-actions-cell table-pin-right w-24" data-pin-edge>
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <%= for user <- @users do %>
-                <tr>
-                  <td>
-                    <.link
-                      navigate={~p"/users/#{user.id}"}
-                      class="break-all font-medium text-primary hover:underline"
-                    >
-                      {user.name}
-                    </.link>
-                  </td>
-                  <td class="break-all font-mono text-on-surface-variant">{user.id}</td>
-                  <td>
-                    <span class={[
-                      "badge badge-sm badge-soft",
-                      user.status == :active && "badge-success",
-                      user.status == :suspended && "badge-error"
-                    ]}>
-                      {user.status}
-                    </span>
-                  </td>
-                  <td class="table-numeric text-on-surface-variant">{user.key_count}</td>
-                  <td class="data-grid-actions-cell table-pin-right" data-pin-edge>
-                    <div class="data-grid-row-actions">
-                      <%= if user.status == :active do %>
-                        <.dm_tooltip
-                          :let={trigger}
-                          id={"user-suspend-#{user.id}"}
-                          content="Suspend"
-                        >
-                          <button
-                            {trigger}
-                            type="button"
-                            class="btn btn-ghost btn-square btn-sm text-warning"
-                            phx-click="open_confirm_modal"
-                            phx-value-action="suspend"
-                            phx-value-id={user.id}
-                            aria-label={"Suspend #{user.name}"}
-                          >
-                            <svg
-                              xmlns="http://www.w3.org/2000/svg"
-                              class="w-4 h-4"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            >
-                              <circle cx="12" cy="12" r="10" />
-                              <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-                            </svg>
-                          </button>
-                        </.dm_tooltip>
-                      <% else %>
-                        <.dm_tooltip
-                          :let={trigger}
-                          id={"user-activate-#{user.id}"}
-                          content="Activate"
-                        >
-                          <button
-                            {trigger}
-                            type="button"
-                            class="btn btn-ghost btn-square btn-sm text-success"
-                            phx-click="activate_user"
-                            phx-value-id={user.id}
-                            aria-label={"Activate #{user.name}"}
-                          >
-                            <svg
-                              xmlns="http://www.w3.org/2000/svg"
-                              class="w-4 h-4"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            >
-                              <polygon points="5 3 19 12 5 21 5 3" />
-                            </svg>
-                          </button>
-                        </.dm_tooltip>
-                      <% end %>
-                      <.dm_tooltip
-                        :let={trigger}
-                        id={"user-delete-#{user.id}"}
-                        content="Delete"
-                      >
-                        <button
-                          {trigger}
-                          type="button"
-                          class="btn btn-ghost btn-error btn-square btn-sm"
-                          phx-click="open_confirm_modal"
-                          phx-value-action="delete"
-                          phx-value-id={user.id}
-                          aria-label={"Delete #{user.name}"}
-                        >
-                          <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            class="w-4 h-4"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          >
-                            <polyline points="3 6 5 6 21 6" />
-                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                          </svg>
-                        </button>
-                      </.dm_tooltip>
-                    </div>
-                  </td>
-                </tr>
-              <% end %>
-            </tbody>
-          </table>
-        </div>
-
-        <div :if={@users == []} class="data-grid-state text-on-surface-variant">
-          <.dm_mdi name="account-multiple-outline" />
-          <p>No users yet.</p>
-          <.dm_btn
-            id="empty-state-create-user-btn"
-            type="button"
-            variant="primary"
-            size="sm"
-            phx-click="open_create_modal"
-          >
-            Create your first user
-          </.dm_btn>
-        </div>
-      </section>
+        event="user_grid"
+        label="IAM users"
+        columns={@columns}
+        rows={@grid_rows}
+        create_label="Create user"
+        search_placeholder="Search users"
+        empty_message="No users to display."
+        row_actions={@row_actions}
+        error={@grid_error}
+      />
 
       <.confirm_modal
         show={@show_confirm_modal}
@@ -429,10 +314,49 @@ defmodule ExStorageServiceWeb.UserLive.Index do
     """
   end
 
+  defp open_create_modal(socket) do
+    {:noreply, assign(socket, show_create_modal: true, new_user_name: "", create_error: nil)}
+  end
+
+  defp open_confirmation(socket, action, user) do
+    {title, message, event, label, style} =
+      case action do
+        "suspend" ->
+          {"Suspend User", "Suspend \"#{user.name}\"?", "confirm_suspend_user", "Suspend",
+           "warning"}
+
+        "delete" ->
+          {"Delete User", "Permanently delete \"#{user.name}\"? This cannot be undone.",
+           "confirm_delete_user", "Delete", "error"}
+      end
+
+    {:noreply,
+     assign(socket,
+       show_confirm_modal: true,
+       confirm_title: title,
+       confirm_message: message,
+       confirm_event: event,
+       confirm_params: %{"id" => user.id},
+       confirm_label: label,
+       confirm_style: style
+     )}
+  end
+
+  defp activate_user(socket, user_id) do
+    case User.activate_user(user_id) do
+      {:ok, _} ->
+        Audit.log_event("root", :activate_user, user_id)
+        {:noreply, socket |> put_flash(:info, "User activated") |> load_users()}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Failed: #{inspect(reason)}")}
+    end
+  end
+
   defp load_users(socket) do
-    users =
-      case User.list_users() do
-        {:ok, users} ->
+    case User.list_users() do
+      {:ok, users} ->
+        rows =
           Enum.map(users, fn user ->
             key_count =
               case AccessKey.list_user_keys(user.id) do
@@ -440,13 +364,19 @@ defmodule ExStorageServiceWeb.UserLive.Index do
                 _ -> 0
               end
 
-            Map.put(user, :key_count, key_count)
+            %{
+              id: user.id,
+              name: user.name,
+              href: ~p"/users/#{user.id}",
+              status: Atom.to_string(user.status),
+              key_count: key_count
+            }
           end)
 
-        _ ->
-          []
-      end
+        AdminGrid.load(socket, rows)
 
-    assign(socket, :users, users)
+      _ ->
+        AdminGrid.error(socket, "Could not load users.")
+    end
   end
 end

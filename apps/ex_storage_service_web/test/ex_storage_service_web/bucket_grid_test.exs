@@ -5,6 +5,31 @@ defmodule ExStorageServiceWeb.BucketGridTest do
 
   alias ExStorageService.Metadata
 
+  setup %{conn: conn} do
+    conn = conn |> post("/login", %{"username" => "admin", "password" => "admin"}) |> recycle()
+    %{conn: conn}
+  end
+
+  test "row actions only navigate to known views of listed buckets", %{conn: conn} do
+    name = "grid-target-#{System.unique_integer([:positive, :monotonic])}"
+    assert :ok = Metadata.create_bucket(name)
+    on_exit(fn -> Metadata.delete_bucket(name) end)
+
+    for {action, suffix} <- [{"open", ""}, {"files", "/files"}, {"settings", "/settings"}] do
+      {:ok, view, _html} = live(conn, "/buckets")
+
+      for {target, command} <- [{"missing-bucket", action}, {name, "unknown"}, {name, action}] do
+        render_hook(view, "bucket_grid", %{
+          "id" => "buckets-grid",
+          "type" => "row",
+          "value" => %{"rowId" => target, "action" => command, "href" => "/users"}
+        })
+      end
+
+      assert_redirect(view, "/buckets/#{name}#{suffix}")
+    end
+  end
+
   test "creating a bucket publishes public rows to the active grid request", %{conn: conn} do
     suffix = System.unique_integer([:positive, :monotonic])
     existing = "grid-existing-#{suffix}"
@@ -19,11 +44,6 @@ defmodule ExStorageServiceWeb.BucketGridTest do
     assert {:ok, %{generation: generation}} = Metadata.get_bucket(existing)
     assert is_binary(generation)
 
-    conn =
-      conn
-      |> post("/login", %{"username" => "admin", "password" => "admin"})
-      |> recycle()
-
     {:ok, view, html} = live(conn, "/buckets")
 
     [snapshot] =
@@ -34,9 +54,21 @@ defmodule ExStorageServiceWeb.BucketGridTest do
 
     assert %{
              "rowId" => "name",
+             "selectable" => true,
+             "defaultView" => %{"fontSize" => 13, "density" => "compact"},
+             "defaultQuery" => %{
+               "pageSize" => 10,
+               "sorting" => [%{"columnId" => "name", "direction" => "asc"}]
+             },
+             "pageSizes" => [10, 20, 50],
+             "toolbarActions" => [
+               %{"name" => "clear_selection", "requiresSelection" => true},
+               %{"name" => "create", "primary" => true}
+             ],
+             "rowActions" => [%{"name" => "open"}, %{"name" => "files"}, %{"name" => "settings"}],
              "columns" => [
-               %{"field" => "name", "renderer" => "bucketLink"},
-               %{"field" => "created"}
+               %{"field" => "name", "renderer" => "resourceLink"},
+               %{"field" => "created", "filter" => %{"presentation" => "date-time-picker"}}
              ],
              "rows" => initial_rows
            } = JSON.decode!(snapshot)
@@ -74,7 +106,15 @@ defmodule ExStorageServiceWeb.BucketGridTest do
       "value" => %{"keyword" => "grid", "page" => 0, "pageSize" => 10}
     })
 
-    view |> element("#open-create-bucket-btn") |> render_click()
+    render_hook(view, "bucket_grid", %{
+      "id" => "buckets-grid",
+      "instanceId" => instance,
+      "requestId" => 2,
+      "type" => "toolbar",
+      "value" => %{"action" => "create"}
+    })
+
+    assert has_element?(view, "#create-bucket-form")
     view |> form("#create-bucket-form", %{"name" => added}) |> render_submit()
 
     assert_push_event(view, "data_grid.update", %{

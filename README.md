@@ -347,7 +347,11 @@ native libraries without forcing source builds. Standalone CLI platform acceptan
 remains separate from the web toolchain's native requirements.
 
 The admin portal aligns the DuskMoon Phoenix Hex and npm packages with
-`@duskmoon-dev/core` at 2.6.1.
+`@duskmoon-dev/core` at 2.6.1. The Buckets, Users and Policies grids support
+search, typed filters, sorting, column settings and selection across pages.
+Use **+** in the toolbar to create an entry. Row actions apply only to that
+row, even when several rows are selected. Files and Audit Log keep their
+server-side paging controls.
 
 Storage requests set `decode_body: false` to preserve stored gzip/deflate object
 bytes and their Content-Encoding metadata. This uses the raw response support
