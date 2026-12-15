@@ -11,7 +11,7 @@ defmodule ExStorageServiceS3.GlobalCasTest do
   defp sha256_hex(data), do: Base.encode16(:crypto.hash(:sha256, data), case: :lower)
 
   defp create_bucket(bucket) do
-    {:ok, %{status: 201}} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{bucket}", body: "")
     bucket
   end
 

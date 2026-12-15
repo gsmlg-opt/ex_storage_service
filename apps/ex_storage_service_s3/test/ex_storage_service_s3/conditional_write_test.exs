@@ -4,7 +4,7 @@ defmodule ExStorageServiceS3.ConditionalWriteTest do
 
   setup do
     bucket = "conditional-#{System.unique_integer([:positive])}"
-    assert {:ok, %{status: 201}} = Req.put("#{@url}/#{bucket}", body: "")
+    assert {:ok, %{status: 200}} = Req.put("#{@url}/#{bucket}", body: "")
     %{url: "#{@url}/#{bucket}/key"}
   end
 

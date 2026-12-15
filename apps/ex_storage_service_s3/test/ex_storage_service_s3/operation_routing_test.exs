@@ -8,7 +8,7 @@ defmodule ExStorageServiceS3.OperationRoutingTest do
 
   setup do
     bucket = "routing-#{System.unique_integer([:positive])}"
-    assert request(:put, "/#{bucket}").status in [200, 201]
+    assert request(:put, "/#{bucket}").status == 200
     assert request(:put, "/#{bucket}/key", "original").status == 200
     %{bucket: bucket}
   end

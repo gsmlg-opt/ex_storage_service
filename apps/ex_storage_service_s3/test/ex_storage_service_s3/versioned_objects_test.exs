@@ -11,7 +11,7 @@ defmodule ExStorageServiceS3.VersionedObjectsTest do
 
   defp create_versioned_bucket do
     bucket = unique_bucket()
-    {:ok, %{status: 201}} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{bucket}", body: "")
 
     versioning_xml = """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -75,7 +75,7 @@ defmodule ExStorageServiceS3.VersionedObjectsTest do
 
   test "PUT on unversioned bucket returns no x-amz-version-id header" do
     bucket = unique_bucket()
-    {:ok, %{status: 201}} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{bucket}", body: "")
 
     {:ok, resp} = Req.put("#{@base_url}/#{bucket}/k.txt", body: "plain")
     assert resp.status == 200
@@ -126,7 +126,7 @@ defmodule ExStorageServiceS3.VersionedObjectsTest do
 
   test "multipart writes distinguish never-enabled and suspended null versions" do
     bucket = unique_bucket()
-    assert {:ok, %{status: 201}} = Req.put("#{@base_url}/#{bucket}", body: "")
+    assert {:ok, %{status: 200}} = Req.put("#{@base_url}/#{bucket}", body: "")
 
     for {state, expected} <- [{:disabled, []}, {:suspended, ["null"]}] do
       if state == :suspended do
@@ -172,7 +172,7 @@ defmodule ExStorageServiceS3.VersionedObjectsTest do
 
   test "CopyObject destination gets a version in a versioned bucket" do
     src = unique_bucket()
-    {:ok, %{status: 201}} = Req.put("#{@base_url}/#{src}", body: "")
+    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{src}", body: "")
     dst = create_versioned_bucket()
 
     {:ok, %{status: 200}} = Req.put("#{@base_url}/#{src}/a.txt", body: "copy-src")
@@ -193,7 +193,7 @@ defmodule ExStorageServiceS3.VersionedObjectsTest do
   test "CopyObject from a versioned bucket to an unversioned bucket drops source version IDs" do
     src = create_versioned_bucket()
     dst = unique_bucket()
-    {:ok, %{status: 201}} = Req.put("#{@base_url}/#{dst}", body: "")
+    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{dst}", body: "")
 
     {:ok, first_put} = Req.put("#{@base_url}/#{src}/a.txt", body: "version-one")
     first_version_id = version_id(first_put)
@@ -321,7 +321,7 @@ defmodule ExStorageServiceS3.VersionedObjectsTest do
 
   test "DELETE on unversioned bucket has no marker headers and stays idempotent" do
     bucket = unique_bucket()
-    {:ok, %{status: 201}} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{bucket}", body: "")
     {:ok, %{status: 200}} = Req.put("#{@base_url}/#{bucket}/p.txt", body: "x")
 
     {:ok, del} = Req.delete("#{@base_url}/#{bucket}/p.txt")

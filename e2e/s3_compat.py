@@ -117,13 +117,6 @@ def cleanup_bucket(client, bucket, keep_keys=None):
             pass
 
 
-def assert_status_in(response, expected_statuses):
-    actual_status = response["ResponseMetadata"]["HTTPStatusCode"]
-    if actual_status not in expected_statuses:
-        expected = ", ".join(str(status) for status in expected_statuses)
-        raise AssertionError(f"expected HTTP {expected}, got {actual_status}")
-
-
 def exercise(args):
     wait_for_http(f"{endpoint_url()}/health", "S3 API")
     wait_for_http(f"{admin_url()}/", "admin UI")
@@ -150,7 +143,7 @@ def exercise(args):
 
     try:
         create_bucket = client.create_bucket(Bucket=bucket)
-        assert_status_in(create_bucket, {200, 201})
+        assert_status(create_bucket, 200)
 
         assert_status(client.head_bucket(Bucket=bucket), 200)
         buckets = client.list_buckets()["Buckets"]

@@ -91,9 +91,11 @@ defmodule ExStorageServiceS3.ApiTest do
     test "create, head, list, and delete bucket" do
       bucket = unique_bucket()
 
-      # Create bucket (S3 returns 201 Created)
+      # CreateBucket returns the bucket location with an empty 200 response.
       {:ok, resp} = Req.put("#{@base_url}/#{bucket}", body: "")
-      assert resp.status == 201
+      assert resp.status == 200
+      assert Req.Response.get_header(resp, "location") == ["/#{bucket}"]
+      assert resp.body == ""
 
       # Head bucket
       {:ok, resp} = Req.head("#{@base_url}/#{bucket}")

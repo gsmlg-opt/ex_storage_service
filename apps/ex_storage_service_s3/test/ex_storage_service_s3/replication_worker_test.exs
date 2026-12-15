@@ -24,7 +24,7 @@ defmodule ExStorageServiceS3.ReplicationWorkerTest do
   defp unique_bucket, do: "repl-#{:erlang.unique_integer([:positive])}"
 
   defp create_bucket(bucket) do
-    {:ok, %{status: 201}} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{bucket}", body: "")
     bucket
   end
 

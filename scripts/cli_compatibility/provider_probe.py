@@ -165,7 +165,7 @@ class Probe:
                 raise AssertionError("Independent AWS download bytes differ")
 
         def create_native_bucket():
-            # Exercise the legacy native --json path against ESS's real HTTP 201.
+            # Exercise the legacy native --json path against the live CreateBucket response.
             created = call(["mb", "ess://probe/" + bucket, "--json"], native=True, check=False)
             if created.returncode == 0:
                 owned.append(bucket)
