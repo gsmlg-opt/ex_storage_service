@@ -70,6 +70,18 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
     assert completed.body =~ "<ChecksumCRC32>#{composite}</ChecksumCRC32>"
     assert Req.Response.get_header(completed, "x-amz-checksum-crc32") == [composite]
     [version] = Req.Response.get_header(completed, "x-amz-version-id")
+    bare = String.replace_suffix(composite, "-1", "")
+
+    mc_retry =
+      Req.post!(path,
+        retry: false,
+        body: xml,
+        headers: [{"x-amz-checksum-type", "COMPOSITE"}, {"x-amz-checksum-crc32", bare}]
+      )
+
+    assert mc_retry.status == 200
+    assert Req.Response.get_header(mc_retry, "x-amz-checksum-crc32") == [composite]
+    assert Req.Response.get_header(mc_retry, "x-amz-version-id") == [version]
     retry = Req.post!(path, retry: false, body: xml)
     assert retry.status == 200
     assert Req.Response.get_header(retry, "x-amz-version-id") == [version]

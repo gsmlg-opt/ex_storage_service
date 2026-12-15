@@ -386,6 +386,10 @@ Repository layout:
 | Config | Versioning, Lifecycle, Notification |
 | Access | SigV4 headers, presigned URLs, IAM authorization |
 
+For `COMPOSITE` multipart uploads, `CompleteMultipartUpload` accepts the Base64
+checksum of the ordered part digests with or without the exact `-<part-count>`
+suffix. ESS includes the count in the stored checksum and in responses.
+
 ### Filesystem namespaces for dedicated hosted buckets
 
 Ordinary S3 buckets accept flat keys such as `a` and `a/b`. For a bucket that

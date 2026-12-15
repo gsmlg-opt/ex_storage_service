@@ -83,6 +83,29 @@ defmodule ExStorageServiceS3.MultipartChecksumsTest do
     end
   end
 
+  test "mc can send the bare composite CRC32C while completion retains the part count" do
+    prepared = %{
+      upload: %{
+        attributes: %{checksum_algorithm: "CRC32C", checksum_type: "COMPOSITE"},
+        completion: %{
+          part_checksums: [
+            %{part_number: 1, checksums: %{"crc32c" => "kwtOFw=="}},
+            %{part_number: 2, checksums: %{"crc32c" => "SiQO9A=="}}
+          ]
+        }
+      }
+    }
+
+    request = conn(:post, "/") |> put_req_header("x-amz-checksum-crc32c", "bCyzgQ==")
+
+    for value <- ["AAAAAA==", "bCyzgQ==-1", "bCyzgQ==-2-2", "bCyzgQ="] do
+      invalid = put_req_header(request, "x-amz-checksum-crc32c", value)
+      assert {:error, :bad_digest} = MultipartChecksums.complete(invalid, prepared)
+    end
+
+    assert {:ok, %{"crc32c" => "bCyzgQ==-2"}} = MultipartChecksums.complete(request, prepared)
+  end
+
   test "copy recomputes multipart source checksums for the destination representation" do
     source = Source.stream(["raw ", "bytes"], 9)
     old = Base.encode64(:crypto.hash(:sha256, "a part digest")) <> "-2"

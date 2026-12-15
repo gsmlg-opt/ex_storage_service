@@ -85,7 +85,7 @@ defmodule ExStorageServiceS3.MultipartChecksums do
 
     with true <- requested_type in [[], [type]],
          {:ok, checksums} <- calculated(prepared, algorithm, type, conn),
-         :ok <- verify_headers(conn, checksums, algorithm) do
+         :ok <- verify_headers(conn, checksums, algorithm, type) do
       {:ok, checksums}
     else
       false -> {:error, :unsupported_checksum_type}
@@ -182,7 +182,7 @@ defmodule ExStorageServiceS3.MultipartChecksums do
     Integrity.new(conn, size, calculate_checksums: names)
   end
 
-  defp verify_headers(conn, checksums, algorithm) do
+  defp verify_headers(conn, checksums, algorithm, type) do
     headers =
       Enum.filter(conn.req_headers, fn {name, _} ->
         String.starts_with?(name, "x-amz-checksum-") and name != "x-amz-checksum-type"
@@ -203,7 +203,8 @@ defmodule ExStorageServiceS3.MultipartChecksums do
         {:error, :invalid_digest}
 
       Enum.any?(headers, fn {header, value} ->
-        Map.get(checksums, String.replace_prefix(header, "x-amz-checksum-", "")) != value
+        expected = Map.get(checksums, String.replace_prefix(header, "x-amz-checksum-", ""))
+        not checksum_matches?(expected, value, type)
       end) ->
         {:error, :bad_digest}
 
@@ -214,4 +215,13 @@ defmodule ExStorageServiceS3.MultipartChecksums do
         :ok
     end
   end
+
+  defp checksum_matches?(value, value, _type), do: true
+
+  # mc sends the bare digest. Split only the calculated value so an incorrect
+  # part count supplied by a client still fails validation.
+  defp checksum_matches?(expected, value, "COMPOSITE") when is_binary(expected),
+    do: match?([^value, _count], :binary.split(expected, "-"))
+
+  defp checksum_matches?(_expected, _value, _type), do: false
 end
