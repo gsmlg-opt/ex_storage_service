@@ -40,6 +40,7 @@ defmodule ExStorageService.Metadata.DurableJobsTest do
           revision: 0,
           results: %{},
           transactions: [],
+          reads: [],
           timeout_after_commit: Keyword.get(opts, :timeout_after_commit, 0)
         }
       end)
@@ -55,10 +56,14 @@ defmodule ExStorageService.Metadata.DurableJobsTest do
 
     def records(engine), do: Agent.get(engine, & &1.records)
     def transactions(engine), do: Agent.get(engine, &Enum.reverse(&1.transactions))
+    def reads(engine), do: Agent.get(engine, &Enum.reverse(&1.reads))
 
     @impl true
     def get(key, opts) do
-      result = Agent.get(engine(opts), &read(&1, key))
+      result =
+        Agent.get_and_update(engine(opts), fn state ->
+          {read(state, key), %{state | reads: [key | state.reads]}}
+        end)
 
       if barrier = Keyword.get(opts, :barrier) do
         Barrier.wait(barrier)
@@ -255,6 +260,31 @@ defmodule ExStorageService.Metadata.DurableJobsTest do
                  _other -> false
                end)
              end)
+  end
+
+  test "outbox pages advance past empty receipts without rereading them" do
+    {:ok, backend} = Backend.start_link()
+    empty_key = Keys.outbox("a-empty-receipt")
+    active_key = Keys.outbox("b-active-operation")
+    opts = [backend: Backend, engine: backend, now_ms: 100, consistency: :strong]
+
+    Backend.seed(backend, empty_key, operation("a-empty-receipt", []))
+    Backend.seed(backend, active_key, operation("b-active-operation", [event("job-1")]))
+
+    assert {:ok, %{jobs: [], next_cursor: ^empty_key}} = Outbox.materialize_page(nil, 1, opts)
+    assert Backend.reads(backend) == []
+
+    assert {:ok, %{jobs: [%Job{job_id: "job-1", state: :pending}], next_cursor: nil}} =
+             Outbox.materialize_page(empty_key, 1, opts)
+
+    assert {:ok, %{jobs: [%Job{job_id: "job-1"}], next_cursor: nil}} =
+             Outbox.materialize_page(nil, 2, opts)
+
+    assert length(Backend.transactions(backend)) == 1
+    refute empty_key in Backend.reads(backend)
+
+    :ok = Backend.delete(Keys.job("job-1"), opts)
+    assert {:error, {:missing_materialized_job, "job-1"}} = Outbox.materialize_page(nil, 2, opts)
   end
 
   test "ambiguous materialization timeout resolves by the transaction id" do

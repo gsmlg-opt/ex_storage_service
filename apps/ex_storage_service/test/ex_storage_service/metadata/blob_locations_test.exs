@@ -108,6 +108,57 @@ defmodule ExStorageService.Metadata.BlobLocationsTest do
     defp engine(opts), do: Keyword.fetch!(opts, :engine)
   end
 
+  defmodule PageBackend do
+    def list_page(prefix, cursor, limit, opts) do
+      send(self(), {:page, prefix, cursor, limit, Keyword.take(opts, [:consistency, :timeout])})
+      Map.fetch!(Keyword.fetch!(opts, :engine), cursor)
+    end
+  end
+
+  test "indexed pages return all locations with their revisions without scans or point reads" do
+    hash = String.duplicate("a", 64)
+    prefix = Keys.blob_location_prefix(hash)
+    a = Keys.blob_location(hash, "node-a")
+    b = Keys.blob_location(hash, "node-b")
+    first = %{key: a, value: location(hash, "node-a"), mod_revision: 7}
+    last = %{key: b, value: %{location(hash, "node-b") | state: :draining}, mod_revision: 3}
+
+    pages = %{
+      nil => {:ok, %{entries: [first], next_cursor: a}},
+      a => {:ok, %{entries: [last], next_cursor: nil}}
+    }
+
+    assert {:ok,
+            [
+              %{key: ^a, mod_revision: 7, location: %{node_id: "node-a"}},
+              %{key: ^b, mod_revision: 3, location: %{node_id: "node-b", state: :draining}}
+            ]} = BlobLocations.list(hash, backend: PageBackend, engine: pages, timeout: 500)
+
+    assert_received {:page, ^prefix, nil, limit, opts}
+    assert limit in 1..100
+    assert opts[:consistency] == :strong
+    assert opts[:timeout] == 500
+    assert_received {:page, ^prefix, ^a, ^limit, ^opts}
+
+    assert {:error, :timeout} =
+             BlobLocations.list(hash,
+               backend: PageBackend,
+               engine: Map.put(pages, a, {:error, :timeout})
+             )
+  end
+
+  test "indexed pages reject malformed and foreign locations" do
+    hash = String.duplicate("b", 64)
+
+    for value <- [%{}, location(String.duplicate("c", 64), "node-a")] do
+      entry = %{key: Keys.blob_location(hash, "node-a"), value: value, mod_revision: 1}
+      pages = %{nil => {:ok, %{entries: [entry], next_cursor: nil}}}
+
+      assert {:error, :invalid_blob_location} =
+               BlobLocations.list(hash, backend: PageBackend, engine: pages)
+    end
+  end
+
   test "strong prefix reads return typed, deterministic location records" do
     hash = String.duplicate("a", 64)
 

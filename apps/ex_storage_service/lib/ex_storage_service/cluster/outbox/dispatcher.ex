@@ -320,6 +320,8 @@ defmodule ExStorageService.Cluster.Outbox.Dispatcher do
   defp kind_group(kind) when kind in [:cross_cluster_put, :cross_cluster_delete], do: :replica
   defp kind_group(_kind), do: :maintenance
 
+  defp eligible_job?(%Job{state: state}, _) when state in [:completed, :failed], do: false
+
   defp eligible_job?(%Job{kind: :scrub, payload: payload}, state) do
     target_node_id = Map.get(payload, :target_node_id, Map.get(payload, "target_node_id"))
 

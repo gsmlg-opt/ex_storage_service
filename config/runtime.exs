@@ -275,6 +275,8 @@ if mode == :mirror do
   if concord_command_version != 1, do: raise("mirror mode requires ESS_CONCORD_COMMAND_VERSION=1")
   peer = Enum.find(cluster_members, &(&1.endpoint != node()))
 
+  # TODO(upstream): gsmlg-dev/concord#129 — adopt bounded mirror history and WAL
+  # retention once checkpoint recovery and peer rejoin are verified.
   config :concord,
     data_dir: metadata_root,
     mirror: [

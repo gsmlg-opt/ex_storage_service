@@ -12,6 +12,7 @@ defmodule ExStorageService.Metadata.BlobLocations do
   alias ExStorageService.Metadata.Models.BlobLocation
 
   @max_attempts 4
+  @page_size 100
 
   @type location_record :: %{
           key: binary(),
@@ -21,27 +22,57 @@ defmodule ExStorageService.Metadata.BlobLocations do
 
   @spec list(binary(), keyword()) :: {:ok, [location_record()]} | {:error, term()}
   def list(hash, opts \\ []) when is_binary(hash) do
-    with {:ok, entries} <-
-           backend(opts).prefix_scan(Keys.blob_location_prefix(hash), read_opts(opts)) do
-      entries
-      |> Enum.reduce_while({:ok, []}, fn {key, _scanned_value}, {:ok, records} ->
-        with {:ok, %{value: value, mod_revision: revision}} <-
-               backend(opts).get(key, read_opts(opts)),
-             {:ok, %BlobLocation{hash: ^hash} = location} <- BlobLocation.cast(value) do
-          {:cont, {:ok, [%{key: key, location: location, mod_revision: revision} | records]}}
-        else
+    backend = backend(opts)
+    reads = read_opts(opts)
+
+    result =
+      if Code.ensure_loaded?(backend) and function_exported?(backend, :list_page, 4) do
+        list_pages(backend, hash, reads, nil, [])
+      else
+        list_by_scan(backend, hash, reads)
+      end
+
+    with {:ok, records} <- result do
+      {:ok, Enum.sort_by(records, & &1.location.node_id)}
+    end
+  end
+
+  # Concord's indexed pages already carry the revision for each location.
+  # A prefix scan here would filter the entire store once per blob in repair.
+  defp list_pages(backend, hash, opts, cursor, records) do
+    prefix = Keys.blob_location_prefix(hash)
+
+    with {:ok, page} <- backend.list_page(prefix, cursor, @page_size, opts),
+         {:ok, records} <-
+           Enum.reduce_while(page.entries, {:ok, records}, fn entry, {:ok, acc} ->
+             add_location(hash, entry.key, entry, acc)
+           end) do
+      case page.next_cursor do
+        nil -> {:ok, records}
+        next -> list_pages(backend, hash, opts, next, records)
+      end
+    end
+  end
+
+  defp list_by_scan(backend, hash, opts) do
+    with {:ok, entries} <- backend.prefix_scan(Keys.blob_location_prefix(hash), opts) do
+      Enum.reduce_while(entries, {:ok, []}, fn {key, _value}, {:ok, records} ->
+        case backend.get(key, opts) do
           {:ok, nil} -> {:cont, {:ok, records}}
-          {:ok, %BlobLocation{}} -> {:halt, {:error, :invalid_blob_location}}
+          {:ok, entry} -> add_location(hash, key, entry, records)
           {:error, reason} -> {:halt, {:error, reason}}
         end
       end)
-      |> case do
-        {:ok, records} ->
-          {:ok, Enum.sort_by(records, & &1.location.node_id)}
+    end
+  end
 
-        {:error, _reason} = error ->
-          error
-      end
+  defp add_location(hash, key, %{value: value, mod_revision: revision}, records) do
+    case BlobLocation.cast(value) do
+      {:ok, %BlobLocation{hash: ^hash} = location} ->
+        {:cont, {:ok, [%{key: key, location: location, mod_revision: revision} | records]}}
+
+      _ ->
+        {:halt, {:error, :invalid_blob_location}}
     end
   end
 

@@ -260,9 +260,7 @@ defmodule ExStorageService.Metadata.Outbox do
 
   defp materialize_entries(entries, opts) do
     Enum.reduce_while(entries, {:ok, []}, fn entry, {:ok, jobs} ->
-      operation_id = field(entry.value, :operation_id)
-
-      case materialize(operation_id, opts) do
+      case materialize_entry(entry, opts) do
         {:ok, materialized} -> {:cont, {:ok, materialized ++ jobs}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -272,6 +270,17 @@ defmodule ExStorageService.Metadata.Outbox do
       error -> error
     end)
   end
+
+  # Committed receipts with no events have no dispatch state to update.
+  defp materialize_entry(%{key: key, value: %{schema: 2, operation_id: id, events: []}}, opts)
+       when is_binary(id) do
+    if key == Keys.outbox(id) and max_attempts(opts) != 0,
+      do: {:ok, []},
+      else: materialize(id, opts)
+  end
+
+  defp materialize_entry(%{value: operation}, opts),
+    do: materialize(field(operation, :operation_id), opts)
 
   defp finish_legacy_enqueue(backend, operation_id, request_fingerprint, opts) do
     case backend.get(Keys.outbox(operation_id), read_opts(opts)) do

@@ -16,6 +16,8 @@ defmodule ExStorageService.Cluster.Outbox.DispatcherTest do
     end
 
     def claim(job_id, owner, now_ms, lease_ms, opts) do
+      if observer = opts[:observer], do: send(observer, {:claim, job_id})
+
       Agent.get_and_update(opts[:engine], fn jobs ->
         job = Map.fetch!(jobs, job_id)
 
@@ -112,7 +114,8 @@ defmodule ExStorageService.Cluster.Outbox.DispatcherTest do
   test "routes repair jobs only when the maintenance capability is enabled" do
     parent = self()
     {:ok, job} = job("repair-1", :repair_blob)
-    {:ok, engine} = Agent.start_link(fn -> %{job.job_id => job} end)
+    failed = %{job | job_id: "repair-failed", state: :failed}
+    {:ok, engine} = Agent.start_link(fn -> %{job.job_id => job, failed.job_id => failed} end)
     {:ok, tasks} = Task.Supervisor.start_link()
 
     workers =
@@ -140,14 +143,17 @@ defmodule ExStorageService.Cluster.Outbox.DispatcherTest do
          outbox: OutboxStub,
          job_store: JobStoreStub,
          processor: processor,
-         metadata_opts: [engine: engine],
+         metadata_opts: [engine: engine, observer: parent],
          poll_interval: 60_000,
          renew_interval: 60_000}
       )
 
+    assert_receive {:claim, "repair-1"}
     assert_receive {:repair_started, "repair-1"}
     assert eventually(fn -> completed_count(engine) == 1 end)
     assert :ok = Dispatcher.process_jobs(dispatcher)
+    :sys.get_state(dispatcher)
+    refute_received {:claim, _}
     refute_receive {:repair_started, "repair-1"}, 50
   end
 

@@ -555,6 +555,15 @@ journal and retained object bytes. The legacy CAS collectors and packer are
 disabled in mirror mode. The VSR bundle restore workflow supports standalone
 and three-voter restores.
 
+**Mirror capacity limit.** Concord 3.2.1 retains the full committed mirror
+journal in memory and on disk and replays it on restart. Even repeated
+overwrites of one key grow the journal and revision history. Indexed repair
+reads reduce background CPU work, but memory and disk use still depend on
+write history. Monitor both hosts and keep the WAL intact. See
+[ESS #37](https://github.com/gsmlg-opt/ex_storage_service/issues/37) and
+[Concord #129](https://github.com/gsmlg-dev/concord/issues/129) before
+planning a large migration on memory-constrained hosts.
+
 During a network partition, direct clients to one side until both journals
 and object stores synchronize again. ESS requires paired acknowledgements for
 autonomous metadata maintenance. Embedded applications must apply the same
