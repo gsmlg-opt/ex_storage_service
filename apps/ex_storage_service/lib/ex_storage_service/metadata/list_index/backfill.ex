@@ -290,6 +290,10 @@ defmodule ExStorageService.Metadata.ListIndex.Backfill do
             ListIndex.augment(backend(opts), state.name, spec, build_opts(state, opts))
           end
 
+        :head ->
+          opts = Keyword.put(build_opts(state, opts), :namespace_backfill_head, true)
+          ListIndex.augment(backend(opts), state.name, spec, opts)
+
         _ ->
           ListIndex.augment(backend(opts), state.name, spec, build_opts(state, opts))
       end

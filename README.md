@@ -392,6 +392,14 @@ case-folded or Unicode-equivalent names. It covers PUT, destination COPY,
 multipart completion and restoring a historical head. After a rejected
 completion, resolve the conflict and retry with the existing upload ID and parts.
 
+For an existing bucket, activation first requires a ready listing index. A missing
+or building index returns its listing error without installing or extending a
+pending policy. Finish the explicit, verified-backup and quiescence-gated listing
+backfill before retrying activation. A policy left pending by an older release
+does not need to be removed: the current offline backfill owner can replay its
+sealed manifest's heads while ordinary publication remains fenced. After backfill
+cutover, call `enable/2` again; any filesystem conflicts still require remediation.
+
 Activation and each newly visible path read the bucket's heads in bounded
 pages and validate its visible inventory. Overwriting an already visible key
 uses a point read. Enabling cloud-cache on a protected bucket, or enabling the

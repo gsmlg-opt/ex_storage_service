@@ -7,6 +7,9 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
   versions and retry activation. Policies survive bucket deletion and recreation.
   Ordinary buckets retain flat S3 keys. Enabled buckets reject trailing-slash objects.
   The policy requires a hosted bucket, where ESS owns all namespace mutations.
+  Existing buckets require a ready listing index before a new pending fence is
+  installed. Offline index backfill can recover a previously pending bucket while
+  keeping ordinary publications fenced; activation still validates every path.
 
   Optional `directories: ["knowledge", "outer/inner"]` reserves directory
   roots even while empty, including their ancestors. Reservations are a durable
@@ -26,6 +29,7 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
 
   alias ExStorageService.Metadata.{BucketLifecycle, Keys, ListIndex}
   alias ExStorageService.Metadata.Backend.Concord, as: Backend
+  alias ExStorageService.Metadata.ListIndex.Backfill
 
   @attempts 16
   @head_page_size 100
@@ -81,8 +85,7 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
       {:ok, spec}
     else
       with {:ok, policy} <- backend.get(policy_key(bucket), reads(opts)),
-           :ok <- policy_allows(policy, changes),
-           {:ok, spec} <- validate_publication(backend, bucket, spec, policy, changes, opts) do
+           {:ok, spec} <- guard_publication(backend, bucket, spec, policy, changes, opts) do
         {:ok, %{spec | compare: [comparison(policy_key(bucket), policy) | spec.compare]}}
       end
     end
@@ -99,12 +102,16 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
          {:ok, current_bucket} <- backend.get(bucket_key, reads(opts)),
          {:ok, gateway} <- backend.get("cloud_cache:#{bucket}", reads(opts)),
          :ok <- require_hosted(gateway),
+         {:ok, index_compare} <- ready_index(backend, bucket, current_bucket, opts),
          {:ok, value} <- protected_policy(record, Keyword.get(opts, :directories, [])) do
       if record == nil or record.value != value do
         # Gateway configuration also compares and touches the bucket revision.
         # A concurrent config change or bucket creation invalidates this plan.
         spec = %{
-          compare: [comparison(key, record), comparison(bucket_key, current_bucket)],
+          compare: [
+            comparison(key, record),
+            comparison(bucket_key, current_bucket) | index_compare
+          ],
           success: [{:put, key, value, %{}}] ++ bucket_touch(bucket, current_bucket),
           failure: []
         }
@@ -117,6 +124,18 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
       else
         :ok
       end
+    end
+  end
+
+  defp ready_index(_backend, _bucket, nil, _opts), do: {:ok, []}
+
+  defp ready_index(backend, bucket, %{value: value}, opts) do
+    generation = BucketLifecycle.generation(value)
+    key = ListIndex.root_key(bucket, generation)
+
+    with {:ok, record} <- backend.get(key, reads(opts)),
+         :ok <- ListIndex.ready(record, generation) do
+      {:ok, [comparison(key, record)]}
     end
   end
 
@@ -171,6 +190,7 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
         compare: [
           comparison(policy_key(bucket), policy),
           comparison("bucket:#{bucket}", observed.bucket)
+          | observed.index_compare
         ],
         success:
           [{:put, policy_key(bucket), Map.put(policy.value, :state, :active), %{}}] ++
@@ -188,6 +208,70 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
       error -> error
     end
   end
+
+  defp guard_publication(backend, bucket, spec, policy, changes, opts) do
+    case policy_allows(policy, changes) do
+      :ok -> validate_publication(backend, bucket, spec, policy, changes, opts)
+      {:error, :filesystem_namespace_not_active} -> backfill_head(backend, bucket, spec, opts)
+      error -> error
+    end
+  end
+
+  # Only the sealed offline manifest's single-head replay receives this option.
+  # Its owner, root and build must still match when the transaction commits.
+  # The pending policy remains installed until a later full namespace validation.
+  defp backfill_head(
+         backend,
+         bucket,
+         %{success: [{:put, key, %{bucket: bucket, key: path}, _}]} = spec,
+         opts
+       ) do
+    with true <- Keyword.get(opts, :namespace_backfill_head) == true,
+         true <- key == Keys.object_head(bucket, path),
+         token when is_binary(token) <- Keyword.get(opts, :index_build_token),
+         {:ok, %{value: value} = bucket_record} <- backend.get("bucket:#{bucket}", reads(opts)),
+         generation = BucketLifecycle.generation(value),
+         root_key = ListIndex.root_key(bucket, generation),
+         build_key = Backfill.build_key(bucket, generation),
+         {:ok,
+          %{
+            value: %{
+              schema: 1,
+              state: :building,
+              bucket_generation: ^generation,
+              build_token: ^token,
+              epoch: epoch,
+              source_manifest_digest: digest
+            }
+          } = root}
+         when is_binary(digest) and byte_size(digest) == 64 <- backend.get(root_key, reads(opts)),
+         {:ok,
+          %{
+            value: %{
+              schema: 1,
+              phase: :building,
+              bucket_generation: ^generation,
+              owner_token: ^token,
+              epoch: ^epoch,
+              source_manifest_digest: ^digest
+            }
+          } = build} <-
+           backend.get(build_key, reads(opts)) do
+      compare = [
+        comparison("bucket:#{bucket}", bucket_record),
+        comparison(root_key, root),
+        comparison(build_key, build)
+      ]
+
+      {:ok, %{spec | compare: Enum.uniq(compare ++ spec.compare)}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :filesystem_namespace_not_active}
+    end
+  end
+
+  defp backfill_head(_backend, _bucket, _spec, _opts),
+    do: {:error, :filesystem_namespace_not_active}
 
   defp inspect_namespace(_bucket, _opts, 0), do: {:error, :compare_retry_exhausted}
 
@@ -255,7 +339,9 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
          :ok <- unchanged_bucket(backend, bucket, observed.bucket, opts),
          :ok <- result do
       comparisons =
-        guard.compare ++ [comparison("bucket:#{bucket}", observed.bucket) | spec.compare]
+        guard.compare ++
+          observed.index_compare ++
+          [comparison("bucket:#{bucket}", observed.bucket) | spec.compare]
 
       {:ok,
        %{
@@ -290,10 +376,13 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
     with {:ok, record} <- backend.get("bucket:#{bucket}", reads(opts)) do
       case record do
         nil ->
-          {:ok, %{bucket: nil, paths: %{}}}
+          {:ok, %{bucket: nil, paths: %{}, index_compare: []}}
 
         %{value: value} ->
-          with :ok <-
+          index_key = ListIndex.root_key(bucket, BucketLifecycle.generation(value))
+
+          with {:ok, index} <- backend.get(index_key, reads(opts)),
+               :ok <-
                  ListIndex.mutation_ready(
                    backend,
                    bucket,
@@ -301,7 +390,7 @@ defmodule ExStorageService.Metadata.FilesystemNamespace do
                    opts
                  ),
                {:ok, paths} <- current_paths(backend, bucket, head_prefix(bucket), nil, %{}, opts) do
-            {:ok, %{bucket: record, paths: paths}}
+            {:ok, %{bucket: record, paths: paths, index_compare: [comparison(index_key, index)]}}
           end
       end
     end
