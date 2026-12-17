@@ -1,10 +1,31 @@
 defmodule ExStorageService.Metadata.ListIndex.BackfillTest do
   use ExUnit.Case, async: true
-  alias ExStorageService.Metadata.{Keys, ListIndex, ObjectCommit}
+  alias ExStorageService.Metadata.{FilesystemNamespace, Keys, ListIndex, ObjectCommit}
   alias ExStorageService.Metadata.ListIndex.{Backfill, Manifest, Multipart}
 
   defmodule ExactBackend do
     def get(key, opts), do: Agent.get(opts[:engine], &{:ok, &1.records[key]})
+
+    def list_page(prefix, cursor, limit, opts) do
+      Agent.get(opts[:engine], fn state ->
+        entries =
+          state.records
+          |> Enum.filter(fn {key, _} ->
+            String.starts_with?(key, prefix) and (cursor == nil or key > cursor)
+          end)
+          |> Enum.sort_by(&elem(&1, 0))
+          |> Enum.take(limit + 1)
+
+        page = Enum.take(entries, limit)
+        next = if length(entries) > limit, do: page |> List.last() |> elem(0)
+
+        {:ok,
+         %{
+           entries: Enum.map(page, fn {key, record} -> Map.put(record, :key, key) end),
+           next_cursor: next
+         }}
+      end)
+    end
 
     def get_all(opts) do
       Agent.get_and_update(opts[:engine], fn state ->
@@ -156,6 +177,214 @@ defmodule ExStorageService.Metadata.ListIndex.BackfillTest do
 
     assert {:ok, nil} =
              ExactBackend.get(ListIndex.root_key("bucket", context.generation), context.opts)
+  end
+
+  @tag :namespace_recovery
+  test "namespace activation does not install a pending policy before the listing index is ready",
+       context do
+    assert {:error, :listing_index_migration_required} =
+             FilesystemNamespace.enable("bucket", context.opts)
+
+    assert {:ok, :disabled} = FilesystemNamespace.status("bucket", context.opts)
+    assert {:ok, _} = Backfill.begin("bucket", context.opts)
+
+    assert {:error, :listing_index_unavailable} =
+             FilesystemNamespace.enable("bucket", context.opts)
+
+    assert {:ok, :disabled} = FilesystemNamespace.status("bucket", context.opts)
+  end
+
+  @tag :namespace_recovery
+  test "an unready index leaves active policy and directory reservations unchanged", context do
+    policy_key = "ess:v2:filesystem_namespace:" <> Keys.encode_component("bucket")
+
+    put(context, policy_key, %{
+      schema: 1,
+      scope: :bucket,
+      state: :active,
+      directories: ["docs"]
+    })
+
+    assert {:ok, original} = ExactBackend.get(policy_key, context.opts)
+    opts = Keyword.put(context.opts, :directories, ["attachments"])
+
+    assert {:error, :listing_index_migration_required} =
+             FilesystemNamespace.enable("bucket", opts)
+
+    assert {:ok, ^original} = ExactBackend.get(policy_key, context.opts)
+    assert {:ok, _} = Backfill.begin("bucket", context.opts)
+    assert {:error, :listing_index_unavailable} = FilesystemNamespace.enable("bucket", opts)
+    assert {:ok, ^original} = ExactBackend.get(policy_key, context.opts)
+  end
+
+  @tag :namespace_recovery
+  test "a listing build racing namespace protection invalidates the prepared policy transaction",
+       context do
+    put(
+      context,
+      ListIndex.root_key("bucket", context.generation),
+      ListIndex.empty(context.generation)
+    )
+
+    Agent.update(context.engine, fn state ->
+      %{
+        state
+        | before_transaction: fn _spec ->
+            assert {:ok, _} = Backfill.begin("bucket", context.opts)
+          end
+      }
+    end)
+
+    assert {:error, :listing_index_unavailable} =
+             FilesystemNamespace.enable("bucket", context.opts)
+
+    assert {:ok, :disabled} = FilesystemNamespace.status("bucket", context.opts)
+    assert {:ok, %{state: :building}} = ListIndex.status("bucket", context.opts)
+  end
+
+  @tag :namespace_recovery
+  test "a listing build racing activation leaves the policy pending and recoverable", context do
+    put(
+      context,
+      ListIndex.root_key("bucket", context.generation),
+      ListIndex.empty(context.generation)
+    )
+
+    Agent.update(context.engine, fn state ->
+      %{
+        state
+        | before_transaction: fn _spec ->
+            Agent.update(context.engine, fn state ->
+              %{
+                state
+                | before_transaction: fn _spec ->
+                    assert {:ok, _} = Backfill.begin("bucket", context.opts)
+                  end
+              }
+            end)
+          end
+      }
+    end)
+
+    assert {:error, :listing_index_unavailable} =
+             FilesystemNamespace.enable("bucket", context.opts)
+
+    assert {:ok, %{state: :pending}} = FilesystemNamespace.status("bucket", context.opts)
+    assert {:ok, %{owner_token: token}} = Backfill.status("bucket", context.opts)
+    assert {:ok, _} = Backfill.capture("bucket", token, context.path, context.opts)
+    complete(context, token)
+    assert :ok = FilesystemNamespace.enable("bucket", context.opts)
+  end
+
+  @tag :namespace_recovery
+  test "an existing pending policy survives legacy conversion and an indexed head rebuild",
+       context do
+    put(context, "obj:bucket:docs/a.md", %{etag: "original", size: 1})
+    pending_namespace(context, ["docs"])
+    token = capture(context)
+    complete(context, token)
+
+    assert {:ok, %{entries: [{"docs/a.md", _}]}} =
+             ListIndex.page("bucket", :current, <<>>, context.opts)
+
+    assert {:ok, %{state: :pending, directories: ["docs"]}} =
+             FilesystemNamespace.status("bucket", context.opts)
+
+    assert {:ok, original} =
+             ExactBackend.get(Keys.object_head("bucket", "docs/a.md"), context.opts)
+
+    rebuild = %{context | path: context.path <> "-rebuild"}
+    next_token = capture(rebuild)
+    complete(rebuild, next_token)
+
+    assert {:ok, %{value: value}} =
+             ExactBackend.get(Keys.object_head("bucket", "docs/a.md"), context.opts)
+
+    assert value == original.value
+    assert :ok = FilesystemNamespace.enable("bucket", context.opts)
+
+    assert {:ok, %{state: :active, directories: ["docs"]}} =
+             FilesystemNamespace.status("bucket", context.opts)
+  end
+
+  @tag :namespace_recovery
+  test "pending conversion retains namespace conflicts until normal remediation", context do
+    put(context, "obj:bucket:a", %{etag: "ancestor", size: 1})
+    put(context, "obj:bucket:a/b", %{etag: "descendant", size: 1})
+    pending_namespace(context)
+    token = capture(context)
+    complete(context, token)
+
+    assert {:error, {:filesystem_namespace_conflicts, _}} =
+             FilesystemNamespace.enable("bucket", context.opts)
+
+    assert {:ok, %{state: :pending}} = FilesystemNamespace.status("bucket", context.opts)
+
+    assert {:error, :filesystem_namespace_not_active} =
+             ObjectCommit.put(
+               "bucket",
+               "new",
+               %{content_hash: String.duplicate("a", 64), size: 1},
+               context.opts
+             )
+
+    assert {:ok, _} = ObjectCommit.delete_version("bucket", "a", "null", context.opts)
+    assert :ok = FilesystemNamespace.enable("bucket", context.opts)
+
+    assert {:ok, %{entries: [{"a/b", _}]}} =
+             ListIndex.page("bucket", :current, <<>>, context.opts)
+  end
+
+  @tag :namespace_recovery
+  test "pending head replay requires the explicit current build owner and retains transaction fences",
+       context do
+    put(context, "obj:bucket:note.md", %{etag: "original", size: 1})
+    pending_namespace(context)
+    token = capture(context)
+
+    {_sort, action} =
+      Enum.find(Manifest.stream(context.path), fn {_, action} -> action.type == :head end)
+
+    spec = %{compare: [], success: [{:put, action.key, action.value, %{}}], failure: []}
+    owner_opts = Keyword.put(context.opts, :index_build_token, token)
+    replay_opts = Keyword.put(owner_opts, :namespace_backfill_head, true)
+
+    for opts <- [context.opts, owner_opts, Keyword.put(replay_opts, :index_build_token, "wrong")] do
+      assert {:error, :filesystem_namespace_not_active} =
+               FilesystemNamespace.augment(ExactBackend, "bucket", spec, opts)
+    end
+
+    assert {:ok, prepared} =
+             FilesystemNamespace.augment(ExactBackend, "bucket", spec, replay_opts)
+
+    pending_namespace(context, ["reserved"])
+    assert {:ok, %{succeeded: false}} = ExactBackend.transaction(prepared, context.opts)
+
+    assert {:ok, prepared} =
+             FilesystemNamespace.augment(ExactBackend, "bucket", spec, replay_opts)
+
+    assert {:ok, next} = Backfill.takeover("bucket", token, context.opts)
+    assert {:ok, %{succeeded: false}} = ExactBackend.transaction(prepared, context.opts)
+
+    assert {:error, :filesystem_namespace_not_active} =
+             FilesystemNamespace.augment(ExactBackend, "bucket", spec, replay_opts)
+
+    current_opts = Keyword.put(replay_opts, :index_build_token, next.owner_token)
+    gateway_head = Map.put(action.value, :gateway_operation_id, "stale-gateway")
+    gateway_spec = %{spec | success: [{:put, action.key, gateway_head, %{}}]}
+
+    assert {:error, :filesystem_namespace_gateway_unsupported} =
+             FilesystemNamespace.augment(ExactBackend, "bucket", gateway_spec, current_opts)
+
+    extra_spec = %{spec | success: spec.success ++ [{:put, "unexpected", %{}, %{}}]}
+
+    assert {:error, :filesystem_namespace_not_active} =
+             FilesystemNamespace.augment(ExactBackend, "bucket", extra_spec, current_opts)
+
+    complete(context, next.owner_token)
+
+    assert {:error, :filesystem_namespace_not_active} =
+             FilesystemNamespace.augment(ExactBackend, "bucket", spec, current_opts)
   end
 
   test "all unindexed legacy history is normalized in bounded resumable publications", context do
@@ -810,6 +1039,15 @@ defmodule ExStorageService.Metadata.ListIndex.BackfillTest do
       hash: "hash-#{number}",
       uploaded_at: "2020-01-01"
     }
+
+  defp pending_namespace(context, directories \\ []) do
+    put(context, "ess:v2:filesystem_namespace:" <> Keys.encode_component("bucket"), %{
+      schema: 1,
+      scope: :bucket,
+      state: :pending,
+      directories: directories
+    })
+  end
 
   defp gateway_config do
     %{
