@@ -105,7 +105,7 @@ defmodule ExStorageServiceS3.Auth.SigV4 do
           conn.method,
           conn.request_path,
           conn.query_string || "",
-          conn.req_headers,
+          signed_request_headers(conn),
           signed_headers_list,
           payload_hash
         )
@@ -418,6 +418,38 @@ defmodule ExStorageServiceS3.Auth.SigV4 do
   @doc false
   def uri_encode(value), do: URI.encode(value, &URI.char_unreserved?/1)
 
+  @doc """
+  Returns the request headers used for signature verification.
+
+  HTTP/2 carries the request authority in the `:authority` pseudo-header, and
+  RFC 7540 forbids a `host` header beside it, so the authority the client
+  signed is recovered from the connection when the header is absent.
+  """
+  def signed_request_headers(conn) do
+    if Enum.any?(conn.req_headers, fn {name, _} -> name == "host" end) do
+      conn.req_headers
+    else
+      [{"host", request_authority(conn)} | conn.req_headers]
+    end
+  end
+
+  @doc """
+  Returns the authority a client signs as the `host` header.
+
+  The default port of the request scheme is omitted, matching the AWS
+  Signature V4 client rules.
+  """
+  def request_authority(conn) do
+    host = conn.host || "localhost"
+    default_port = if conn.scheme == :https, do: 443, else: 80
+
+    if conn.port && conn.port != default_port do
+      "#{host}:#{conn.port}"
+    else
+      host
+    end
+  end
+
   defp validate_signing_scope(conn, parsed) do
     credential = parsed.credential
     datetime = get_amz_date(conn)
@@ -436,7 +468,7 @@ defmodule ExStorageServiceS3.Auth.SigV4 do
 
       not Enum.all?(names, fn name ->
         Regex.match?(~r/\A[a-z0-9-]+\z/, name) and
-            Enum.any?(conn.req_headers, fn {key, _} -> key == name end)
+            Enum.any?(signed_request_headers(conn), fn {key, _} -> key == name end)
       end) ->
         {:error, "Invalid SignedHeaders"}
 

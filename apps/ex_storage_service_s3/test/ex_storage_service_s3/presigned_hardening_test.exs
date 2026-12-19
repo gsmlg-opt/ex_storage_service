@@ -44,6 +44,31 @@ defmodule ExStorageServiceS3.PresignedHardeningTest do
     assert {:ok, _} = Presigned.validate_presigned(request(url), fn _ -> "test-secret" end)
   end
 
+  test "HTTP/2 presigned requests without a host header recover scheme-aware authority" do
+    for {scheme, host, port, signed_host} <- [
+          {:http, "localhost", 9000, "localhost:9000"},
+          {:https, "s3.example.com", 443, "s3.example.com"},
+          {:http, "s3.example.com", 443, "s3.example.com:443"}
+        ] do
+      url =
+        Presigned.generate_url(
+          "bucket",
+          "h2-object",
+          Keyword.merge(@options, host: signed_host, scheme: Atom.to_string(scheme))
+        )
+
+      uri = URI.parse(url)
+
+      conn =
+        Plug.Test.conn(:get, uri.path <> "?" <> uri.query)
+        |> Map.merge(%{scheme: scheme, host: host, port: port})
+        |> delete_req_header("host")
+        |> fetch_query_params()
+
+      assert {:ok, _} = Presigned.validate_presigned(conn, fn _ -> "test-secret" end)
+    end
+  end
+
   defp request(url) do
     uri = URI.parse(url)
 

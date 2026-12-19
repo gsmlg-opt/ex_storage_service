@@ -192,11 +192,7 @@ defmodule ExStorageServiceS3.Presigned do
 
   defp signed_request_headers(conn, value) do
     names = String.split(value, ";")
-
-    headers =
-      if Enum.any?(conn.req_headers, fn {name, _} -> name == "host" end),
-        do: conn.req_headers,
-        else: [{"host", get_host(conn)} | conn.req_headers]
+    headers = SigV4.signed_request_headers(conn)
 
     if "host" in names and names == Enum.sort(Enum.uniq(names)) and
          Enum.all?(names, fn name ->
@@ -262,23 +258,6 @@ defmodule ExStorageServiceS3.Presigned do
 
       _ ->
         {:error, "Invalid X-Amz-Date format"}
-    end
-  end
-
-  defp get_host(conn) do
-    case Plug.Conn.get_req_header(conn, "host") do
-      [host | _] ->
-        host
-
-      [] ->
-        # Fall back to conn.host + port
-        host = conn.host || "localhost"
-
-        if conn.port && conn.port not in [80, 443] do
-          "#{host}:#{conn.port}"
-        else
-          host
-        end
     end
   end
 

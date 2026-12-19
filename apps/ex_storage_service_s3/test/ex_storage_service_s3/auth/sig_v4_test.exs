@@ -448,4 +448,112 @@ defmodule ExStorageServiceS3.Auth.SigV4Test do
       assert {:error, "Invalid credential scope"} = verify_request(conn, fn _ -> @secret end)
     end
   end
+
+  describe "HTTP/2 authority recovery when host header is absent" do
+    test "request_authority/1 omits only the scheme's default port" do
+      assert request_authority(%{
+               Plug.Test.conn("GET", "/")
+               | scheme: :http,
+                 host: "s3.local",
+                 port: 80
+             }) ==
+               "s3.local"
+
+      assert request_authority(%{
+               Plug.Test.conn("GET", "/")
+               | scheme: :http,
+                 host: "s3.local",
+                 port: 9001
+             }) ==
+               "s3.local:9001"
+
+      assert request_authority(%{
+               Plug.Test.conn("GET", "/")
+               | scheme: :http,
+                 host: "s3.local",
+                 port: 443
+             }) ==
+               "s3.local:443"
+
+      assert request_authority(%{
+               Plug.Test.conn("GET", "/")
+               | scheme: :https,
+                 host: "s3.local",
+                 port: 443
+             }) ==
+               "s3.local"
+
+      assert request_authority(%{
+               Plug.Test.conn("GET", "/")
+               | scheme: :https,
+                 host: "s3.local",
+                 port: 8443
+             }) ==
+               "s3.local:8443"
+
+      assert request_authority(%{
+               Plug.Test.conn("GET", "/")
+               | scheme: :https,
+                 host: "s3.local",
+                 port: 80
+             }) ==
+               "s3.local:80"
+    end
+
+    test "verify_request/2 recovers host authority when HTTP/2 omits the host header" do
+      for {scheme, host, port, expected_host} <- [
+            {:http, "localhost", 9001, "localhost:9001"},
+            {:https, "s3.example.com", 443, "s3.example.com"}
+          ] do
+        now = DateTime.utc_now()
+        datetime = Calendar.strftime(now, "%Y%m%dT%H%M%SZ")
+        scope_date = Calendar.strftime(now, "%Y%m%d")
+        payload_hash = sha256_hex("")
+        signed_headers = ["host", "x-amz-content-sha256", "x-amz-date"]
+
+        headers_for_signing = [
+          {"host", expected_host},
+          {"x-amz-content-sha256", payload_hash},
+          {"x-amz-date", datetime}
+        ]
+
+        scope = "#{scope_date}/#{@region}/#{@service}/aws4_request"
+
+        canonical =
+          canonical_request(
+            "GET",
+            "/test-bucket/h2-key",
+            "",
+            headers_for_signing,
+            signed_headers,
+            payload_hash
+          )
+
+        sts = string_to_sign(datetime, scope, canonical)
+        key = signing_key(@secret, scope_date, @region, @service)
+        signature = compute_signature(key, sts)
+
+        auth =
+          build_authorization(
+            @access_key,
+            scope_date,
+            @region,
+            @service,
+            signed_headers,
+            signature
+          )
+
+        conn =
+          Plug.Test.conn("GET", "/test-bucket/h2-key")
+          |> Map.merge(%{scheme: scheme, host: host, port: port})
+          |> Plug.Conn.delete_req_header("host")
+          |> Plug.Conn.put_req_header("x-amz-date", datetime)
+          |> Plug.Conn.put_req_header("x-amz-content-sha256", payload_hash)
+          |> Plug.Conn.put_req_header("authorization", auth)
+
+        refute Enum.any?(conn.req_headers, fn {name, _} -> name == "host" end)
+        assert {:ok, _conn} = verify_request(conn, fn @access_key -> @secret end)
+      end
+    end
+  end
 end
