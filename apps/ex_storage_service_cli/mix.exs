@@ -48,8 +48,7 @@ defmodule ExStorageServiceCli.MixProject do
     [
       sdk_dep(),
       {:http_fetch, "~> 1.0.1"},
-      {:jason, "~> 1.4"},
-      {:gsmlg_toml, "~> 1.0"},
+      {:formata, "~> 0.4"},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false}
     ]
   end

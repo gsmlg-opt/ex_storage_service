@@ -10,7 +10,7 @@ defmodule ExStorageServiceCli.Config.Store do
           {:ok, %{}}
 
         contents ->
-          case Toml.decode(contents, keys: :strings) do
+          case Formata.decode(contents, :toml) do
             {:ok, data} ->
               {:ok, data}
 

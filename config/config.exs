@@ -38,7 +38,6 @@ config :ex_storage_service_web, ExStorageServiceWeb.Endpoint,
   pubsub_server: ExStorageService.PubSub,
   live_view: [signing_salt: "ess_live_view"]
 
-config :ex_storage_service, :json_library, Jason
 config :ex_storage_service, :s3_region, "us-east-1"
 
 # Always expose download bodies as streams; callers decide whether to buffer them.
@@ -86,6 +85,6 @@ config :logger, :console,
   format: "$time $metadata[$level] $message\n",
   metadata: [:request_id]
 
-config :phoenix, :json_library, Jason
+config :phoenix, :json_library, Formata.JSON
 
 import_config "#{config_env()}.exs"

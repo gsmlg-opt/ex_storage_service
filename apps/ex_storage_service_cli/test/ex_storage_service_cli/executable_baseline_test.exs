@@ -362,7 +362,10 @@ defmodule ExStorageServiceCli.ExecutableBaselineTest do
 
     assert output =~ "Profile 'fixture' saved"
     refute output =~ "fixture-secret"
-    {:ok, config} = Toml.decode(File.read!(Path.join(context.tmp_dir, ".config/ess/config.toml")))
+
+    {:ok, config} =
+      Formata.decode(File.read!(Path.join(context.tmp_dir, ".config/ess/config.toml")), :toml)
+
     assert config["profiles"]["fixture"]["secret_access_key"] == "fixture-secret"
   end
 
@@ -430,7 +433,7 @@ defmodule ExStorageServiceCli.ExecutableBaselineTest do
       })
 
     {_output, 0} = run(explicit_context, ["configure", "--profile", "override"], input)
-    {:ok, config} = Toml.decode(File.read!(Path.join(explicit, "config.toml")))
+    {:ok, config} = Formata.decode(File.read!(Path.join(explicit, "config.toml")), :toml)
     assert config["profiles"]["override"]["access_key_id"] == "fixture-access"
     refute File.exists?(Path.join(context.tmp_dir, ".config/ess/config.toml"))
   end

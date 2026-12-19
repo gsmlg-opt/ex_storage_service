@@ -68,8 +68,7 @@ defmodule ExStorageServiceCli.Output do
         ExStorageServiceCli.Presenter.write(data, ctx.options)
 
       ctx[:json] ->
-        # Kept on Jason: the built-in JSON module has no pretty-print option.
-        IO.puts(Jason.encode!(data, pretty: true))
+        IO.puts(Formata.JSON.encode!(data, pretty: true))
 
       true ->
         formatter.(data)

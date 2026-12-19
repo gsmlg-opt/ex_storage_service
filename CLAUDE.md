@@ -11,7 +11,7 @@ ExStorageService is an S3-compatible object storage server built with Elixir/Pho
 - **`ex_storage_service_s3`** (S3 API) — Plug.Router served by Gaoxy on port 9000. S3-compatible REST API with SigV4 auth.
 - **`ex_storage_service_web`** (admin portal) — Phoenix LiveView on port 4900. Dashboard, bucket/user/policy management, audit log, `/metrics`.
 - **`ex_storage_service_sdk`** (S3 client library) — `ExStorageServiceSdk.*`, published to Hex as `ex_storage_service_sdk`. SigV4/SigV4a signing, the pinned S3 service model (`priv/compatibility/aws`), transport, retries, pagination and multipart. Depends only on `http_fetch`; never on server apps or the CLI.
-- **`ex_storage_service_cli`** (client) — Standalone `ess` escript, published to Hex as `ex_storage_service_cli`. Not part of the server release; depends on `ex_storage_service_sdk`/`http_fetch`/`jason`/`gsmlg_toml`, not the server apps.
+- **`ex_storage_service_cli`** (client) — Standalone `ess` escript, published to Hex as `ex_storage_service_cli`. Not part of the server release; depends on `ex_storage_service_sdk`/`http_fetch`/`formata`, not the server apps.
 
 The `ess` release includes only the four server apps. The SDK and CLI versions (`@version` in their `mix.exs`) are kept in sync with the umbrella version in root `mix.exs`; `scripts/release/release.py` bumps all of them together. The SDK is published before the CLI, which requires it from Hex.
 

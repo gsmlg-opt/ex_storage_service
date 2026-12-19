@@ -801,7 +801,7 @@ defmodule ExStorageServiceCli.CLI.Runner do
     cond do
       options[:output] -> present_native(data, options)
       options[:json] -> IO.puts(JSON.encode!(data))
-      true -> IO.puts(Jason.encode!(data, pretty: true))
+      true -> IO.puts(Formata.JSON.encode!(data, pretty: true))
     end
   end
 

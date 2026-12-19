@@ -39,7 +39,7 @@ defmodule ExStorageServiceWeb.MixProject do
       {:phoenix_html, "~> 4.4"},
       {:lazy_html, ">= 0.1.14"},
       {:phoenix_live_dashboard, "~> 0.9"},
-      {:jason, "~> 1.4"},
+      {:formata, "~> 0.4"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:duskmoon_bundler, "~> 10.1.16"},
       {:duskmoon_phoenix, "2.6.1"}

@@ -40,7 +40,7 @@ defmodule ExStorageServiceCli.ConfigTest do
 
       File.write!(path, content)
       {:ok, raw} = File.read(path)
-      {:ok, parsed} = Toml.decode(raw)
+      {:ok, parsed} = Formata.decode(raw, :toml)
 
       assert parsed["default"]["endpoint"] == profile_data.endpoint
       assert parsed["default"]["access_key_id"] == profile_data.access_key_id
