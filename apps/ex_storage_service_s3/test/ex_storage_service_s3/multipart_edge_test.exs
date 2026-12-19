@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.MultipartEdgeTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
 
   @s3_port Application.compile_env(:ex_storage_service, :s3_port, 9001)
   @base_url "http://localhost:#{@s3_port}"
@@ -15,7 +16,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
   end
 
   defp wait_for_server(remaining) do
-    case Req.get("#{@base_url}/health", retry: false) do
+    case TestHTTP.get("#{@base_url}/health", retry: false) do
       {:ok, %{status: 200}} ->
         :ok
 
@@ -28,27 +29,27 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
   defp unique_bucket, do: "mpu-edge-#{:erlang.unique_integer([:positive])}"
 
   defp create_bucket(bucket) do
-    {:ok, _} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, _} = TestHTTP.put("#{@base_url}/#{bucket}", body: "")
     bucket
   end
 
   defp cleanup_bucket(bucket) do
-    case Req.get("#{@base_url}/#{bucket}?list-type=2") do
+    case TestHTTP.get("#{@base_url}/#{bucket}?list-type=2") do
       {:ok, %{status: 200, body: body}} ->
         Regex.scan(~r/<Key>([^<]+)<\/Key>/, body)
         |> Enum.each(fn [_, key] ->
-          Req.delete("#{@base_url}/#{bucket}/#{key}")
+          TestHTTP.delete("#{@base_url}/#{bucket}/#{key}")
         end)
 
       _ ->
         :ok
     end
 
-    Req.delete("#{@base_url}/#{bucket}")
+    TestHTTP.delete("#{@base_url}/#{bucket}")
   end
 
   defp initiate_upload(bucket, key) do
-    {:ok, resp} = Req.post("#{@base_url}/#{bucket}/#{key}?uploads", body: "")
+    {:ok, resp} = TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploads", body: "")
     assert resp.status == 200
     [_, upload_id] = Regex.run(~r/<UploadId>([^<]+)<\/UploadId>/, resp.body)
     upload_id
@@ -56,7 +57,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
 
   defp upload_part(bucket, key, upload_id, part_number, data) do
     {:ok, resp} =
-      Req.put(
+      TestHTTP.put(
         "#{@base_url}/#{bucket}/#{key}?partNumber=#{part_number}&uploadId=#{upload_id}",
         body: data
       )
@@ -80,14 +81,14 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
     </CompleteMultipartUpload>
     """
 
-    Req.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
+    TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
       body: complete_xml,
       headers: [{"content-type", "application/xml"}]
     )
   end
 
   defp abort_upload(bucket, key, upload_id) do
-    Req.delete("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
+    TestHTTP.delete("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
   end
 
   # Helper to safely clean up bucket and upload on test exit
@@ -118,7 +119,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         upload_id = initiate_upload(bucket, key)
 
         {:ok, resp} =
-          Req.put(
+          TestHTTP.put(
             "#{@base_url}/#{bucket}/#{key}?partNumber=0&uploadId=#{upload_id}",
             body: "data"
           )
@@ -135,7 +136,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         upload_id = initiate_upload(bucket, key)
 
         {:ok, resp} =
-          Req.put(
+          TestHTTP.put(
             "#{@base_url}/#{bucket}/#{key}?partNumber=10001&uploadId=#{upload_id}",
             body: "data"
           )
@@ -152,7 +153,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         upload_id = initiate_upload(bucket, key)
 
         {:ok, resp} =
-          Req.put(
+          TestHTTP.put(
             "#{@base_url}/#{bucket}/#{key}?partNumber=abc&uploadId=#{upload_id}",
             body: "data"
           )
@@ -169,7 +170,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         upload_id = initiate_upload(bucket, key)
 
         {:ok, resp} =
-          Req.put(
+          TestHTTP.put(
             "#{@base_url}/#{bucket}/#{key}?partNumber=-1&uploadId=#{upload_id}",
             body: "data"
           )
@@ -186,7 +187,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         upload_id = initiate_upload(bucket, key)
 
         {:ok, resp} =
-          Req.put(
+          TestHTTP.put(
             "#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
             body: "data"
           )
@@ -203,7 +204,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         upload_id = initiate_upload(bucket, key)
 
         {:ok, resp} =
-          Req.put(
+          TestHTTP.put(
             "#{@base_url}/#{bucket}/#{key}?partNumber=10000&uploadId=#{upload_id}",
             body: "data"
           )
@@ -229,7 +230,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         upload_id = initiate_upload(bucket, key)
 
         {:ok, resp} =
-          Req.put(
+          TestHTTP.put(
             "#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
             body: "123456"
           )
@@ -252,7 +253,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         """
 
         {:ok, resp} =
-          Req.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
+          TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
             body: empty_xml,
             headers: [{"content-type", "application/xml"}]
           )
@@ -260,7 +261,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         assert resp.status == 400
         assert resp.body =~ "InvalidPart"
 
-        {:ok, get_resp} = Req.get("#{@base_url}/#{bucket}/#{key}")
+        {:ok, get_resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
         assert get_resp.status == 404
       end)
     end
@@ -270,7 +271,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         upload_id = initiate_upload(bucket, key)
 
         {:ok, resp} =
-          Req.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
+          TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
             body: "this is not xml at all",
             headers: [{"content-type", "application/xml"}]
           )
@@ -293,7 +294,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         """
 
         {:ok, resp} =
-          Req.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
+          TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
             body: truncated_xml,
             headers: [{"content-type", "application/xml"}]
           )
@@ -310,7 +311,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         upload_id = initiate_upload(bucket, key)
 
         {:ok, resp} =
-          Req.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
+          TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
             body: "",
             headers: [{"content-type", "application/xml"}]
           )
@@ -378,7 +379,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         assert resp.status == 200
 
         # Verify the object contains the second version of part 1
-        {:ok, get_resp} = Req.get("#{@base_url}/#{bucket}/#{key}")
+        {:ok, get_resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
         assert get_resp.status == 200
         assert get_resp.body == "second version" <> "part two"
       end)
@@ -407,7 +408,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
     test "abort a non-existent upload ID returns 404 NoSuchUpload" do
       with_bucket(fn bucket ->
         {:ok, resp} =
-          Req.delete("#{@base_url}/#{bucket}/no-such-key?uploadId=non-existent-id")
+          TestHTTP.delete("#{@base_url}/#{bucket}/no-such-key?uploadId=non-existent-id")
 
         assert resp.status == 404
         assert String.contains?(resp.body, "NoSuchUpload")
@@ -438,7 +439,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         assert resp.status == 204
 
         {:ok, resp} =
-          Req.put(
+          TestHTTP.put(
             "#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
             body: "data"
           )
@@ -453,7 +454,9 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
     test "list parts with non-existent upload ID returns 404 NoSuchUpload" do
       with_bucket(fn bucket ->
         {:ok, resp} =
-          Req.get("#{@base_url}/#{bucket}/edge-no-upload.bin?uploadId=non-existent-upload-id")
+          TestHTTP.get(
+            "#{@base_url}/#{bucket}/edge-no-upload.bin?uploadId=non-existent-upload-id"
+          )
 
         assert resp.status == 404
         assert String.contains?(resp.body, "NoSuchUpload")
@@ -468,7 +471,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         {:ok, _} = abort_upload(bucket, key, upload_id)
 
         {:ok, resp} =
-          Req.get("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
+          TestHTTP.get("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
 
         assert resp.status == 404
         assert String.contains?(resp.body, "NoSuchUpload")
@@ -479,7 +482,8 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
   describe "non-existent bucket" do
     test "initiate multipart upload on non-existent bucket returns 404 NoSuchBucket" do
       {:ok, resp} =
-        Req.post("#{@base_url}/no-such-bucket-#{:erlang.unique_integer([:positive])}/key?uploads",
+        TestHTTP.post(
+          "#{@base_url}/no-such-bucket-#{:erlang.unique_integer([:positive])}/key?uploads",
           body: ""
         )
 
@@ -489,7 +493,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
 
     test "upload part to non-existent bucket returns 404" do
       {:ok, resp} =
-        Req.put(
+        TestHTTP.put(
           "#{@base_url}/no-such-bucket-#{:erlang.unique_integer([:positive])}/key?partNumber=1&uploadId=fake-id",
           body: "data"
         )
@@ -527,7 +531,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         assert String.contains?(resp.body, "CompleteMultipartUploadResult")
 
         # Verify the object data is concatenated in part-number order
-        {:ok, resp} = Req.get("#{@base_url}/#{bucket}/#{key}")
+        {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
         assert resp.status == 200
         assert resp.body == part1_data <> part2_data <> part3_data
       end)
@@ -546,7 +550,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
 
         assert resp.status == 400
         assert resp.body =~ "InvalidPartOrder"
-        {:ok, get_response} = Req.get("#{@base_url}/#{bucket}/#{key}")
+        {:ok, get_response} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
         assert get_response.status == 404
       end)
     end
@@ -575,7 +579,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         assert resp.status == 200
 
         # GET the object and verify exact content
-        {:ok, resp} = Req.get("#{@base_url}/#{bucket}/#{key}")
+        {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
         assert resp.status == 200
 
         expected = part1_data <> part2_data <> part3_data
@@ -583,7 +587,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         assert byte_size(resp.body) == 256 + 512 + 128
 
         # HEAD should report correct content-length
-        {:ok, head_resp} = Req.head("#{@base_url}/#{bucket}/#{key}")
+        {:ok, head_resp} = TestHTTP.head("#{@base_url}/#{bucket}/#{key}")
         assert head_resp.status == 200
         assert head_resp.headers["content-length"] == [to_string(256 + 512 + 128)]
       end)
@@ -596,7 +600,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         upload_id = initiate_upload(bucket, key)
 
         {:ok, resp} =
-          Req.put(
+          TestHTTP.put(
             "#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
             body: ""
           )
@@ -613,7 +617,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
             complete_upload(bucket, key, upload_id, [{1, etag_empty}, {2, etag2}])
 
           if complete_resp.status == 200 do
-            {:ok, get_resp} = Req.get("#{@base_url}/#{bucket}/#{key}")
+            {:ok, get_resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
             # Zero-byte part contributes nothing to concatenated content
             assert get_resp.body == "real-data"
           end
@@ -634,7 +638,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
         {:ok, resp} = complete_upload(bucket, key, upload_id, [{1, etag}])
         assert resp.status == 200
 
-        {:ok, get_resp} = Req.get("#{@base_url}/#{bucket}/#{key}")
+        {:ok, get_resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
         assert get_resp.status == 200
         assert get_resp.body == data
       end)
@@ -659,7 +663,7 @@ defmodule ExStorageServiceS3.MultipartEdgeTest do
 
         assert resp.status == 200
 
-        {:ok, get_resp} = Req.get("#{@base_url}/#{bucket}/#{key}")
+        {:ok, get_resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
         assert get_resp.status == 200
         assert get_resp.body == "AAA" <> "BBB" <> "CCC"
       end)

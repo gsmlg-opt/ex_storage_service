@@ -3,6 +3,7 @@ defmodule ExStorageServiceS3.ReplicationWorkerTest do
 
   import ExUnit.CaptureLog
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.BlobStore.Source
   alias ExStorageService.BlobStore.Source.RequestBodyError
   alias ExStorageService.CrossClusterReplication.Worker, as: CrossClusterWorker
@@ -24,7 +25,7 @@ defmodule ExStorageServiceS3.ReplicationWorkerTest do
   defp unique_bucket, do: "repl-#{:erlang.unique_integer([:positive])}"
 
   defp create_bucket(bucket) do
-    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{bucket}", body: "")
     bucket
   end
 
@@ -49,11 +50,11 @@ defmodule ExStorageServiceS3.ReplicationWorkerTest do
     dst = create_bucket(unique_bucket())
     data = "replicate-me-#{System.unique_integer()}"
 
-    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{src}/a.txt", body: data)
+    {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{src}/a.txt", body: data)
 
     assert :ok = Worker.replicate_put(src, "a.txt", replica_for(dst), object_info(src, "a.txt"))
 
-    {:ok, %{status: 200, body: body}} = Req.get("#{@base_url}/#{dst}/a.txt")
+    {:ok, %{status: 200, body: body}} = TestHTTP.get("#{@base_url}/#{dst}/a.txt")
     assert body == data
   end
 
@@ -62,7 +63,7 @@ defmodule ExStorageServiceS3.ReplicationWorkerTest do
     dst = create_bucket(unique_bucket())
     data = "skip-me-#{System.unique_integer()}"
 
-    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{src}/b.txt", body: data)
+    {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{src}/b.txt", body: data)
     info = object_info(src, "b.txt")
 
     assert :ok = Worker.replicate_put(src, "b.txt", replica_for(dst), info)
@@ -79,7 +80,7 @@ defmodule ExStorageServiceS3.ReplicationWorkerTest do
     src = create_bucket(unique_bucket())
     dst = create_bucket(unique_bucket())
 
-    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{src}/c.txt", body: "current-content")
+    {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{src}/c.txt", body: "current-content")
 
     stale_info = %{
       version_id: "ancient",
@@ -99,14 +100,14 @@ defmodule ExStorageServiceS3.ReplicationWorkerTest do
 
     assert log =~ "stale"
     # nothing was written to the destination
-    {:ok, %{status: 404}} = Req.get("#{@base_url}/#{dst}/c.txt")
+    {:ok, %{status: 404}} = TestHTTP.get("#{@base_url}/#{dst}/c.txt")
   end
 
   test "errors when pinned content is missing and the key still points at it" do
     src = create_bucket(unique_bucket())
     dst = create_bucket(unique_bucket())
 
-    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{src}/d.txt", body: "will-lose-content")
+    {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{src}/d.txt", body: "will-lose-content")
     info = object_info(src, "d.txt")
 
     # simulate content loss (e.g. manual deletion) while the ref still points at it
@@ -119,11 +120,11 @@ defmodule ExStorageServiceS3.ReplicationWorkerTest do
     src = create_bucket(unique_bucket())
     dst = create_bucket(unique_bucket())
 
-    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{src}/e.txt", body: "bye")
+    {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{src}/e.txt", body: "bye")
     :ok = Worker.replicate_put(src, "e.txt", replica_for(dst), object_info(src, "e.txt"))
 
     assert :ok = Worker.replicate_delete(src, "e.txt", replica_for(dst))
-    {:ok, %{status: 404}} = Req.get("#{@base_url}/#{dst}/e.txt")
+    {:ok, %{status: 404}} = TestHTTP.get("#{@base_url}/#{dst}/e.txt")
     # 404 on repeat is success
     assert :ok = Worker.replicate_delete(src, "e.txt", replica_for(dst))
   end

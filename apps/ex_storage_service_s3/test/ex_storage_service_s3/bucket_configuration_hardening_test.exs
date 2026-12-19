@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.BucketConfigurationHardeningTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.Metadata
   alias ExStorageServiceS3.Handlers.{Lifecycle, Notification, Versioning}
 
@@ -49,7 +50,7 @@ defmodule ExStorageServiceS3.BucketConfigurationHardeningTest do
             {<<255, 254>>, 400, "MalformedXML"}
           ] do
         assert {:ok, response} =
-                 Req.put("http://localhost:#{port}/#{bucket}/#{operation}",
+                 TestHTTP.put("http://localhost:#{port}/#{bucket}/#{operation}",
                    body: body,
                    decode_body: false,
                    retry: false

@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.AuthorizationHTTPTest do
   use ExUnit.Case, async: false
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{AccessKey, Policy, User}
   alias ExStorageService.{Metadata, ObjectService}
   alias ExStorageService.Storage.Multipart
@@ -69,16 +70,16 @@ defmodule ExStorageServiceS3.AuthorizationHTTPTest do
     bucket: bucket
   } do
     url = presign(credentials, "/", query: [{"x-id", "ListBuckets"}])
-    assert {:ok, %{status: 403}} = Req.get(url, retry: false)
+    assert {:ok, %{status: 403}} = TestHTTP.get(url, retry: false)
     grant(user.id, ["s3:ListAllMyBuckets"], ["*"])
 
     for target <- [presign(credentials, "/"), url] do
-      assert {:ok, %{status: 200, body: body}} = Req.get(target, retry: false)
+      assert {:ok, %{status: 200, body: body}} = TestHTTP.get(target, retry: false)
       assert body =~ "<Name>#{bucket}</Name>"
     end
 
     mutated = String.replace(url, "x-id=ListBuckets", "x-id=Changed")
-    assert {:ok, %{status: 403, body: body}} = Req.get(mutated, retry: false)
+    assert {:ok, %{status: 403, body: body}} = TestHTTP.get(mutated, retry: false)
     assert body =~ "SignatureDoesNotMatch"
   end
 
@@ -307,22 +308,22 @@ defmodule ExStorageServiceS3.AuthorizationHTTPTest do
     {:ok, _} = ObjectService.put(bucket, "private", "secret", "text/plain", %{})
     policy = grant(user.id, ["s3:GetObject"], ["arn:aws:s3:::#{bucket}/private"])
     url = presign(credentials, "/#{bucket}/private")
-    assert {:ok, %{status: 200, body: "secret"}} = Req.get(url, retry: false)
+    assert {:ok, %{status: 200, body: "secret"}} = TestHTTP.get(url, retry: false)
 
     {:ok, _} =
       Policy.update_policy(policy.id, %{
         statements: [%{effect: :deny, actions: ["s3:GetObject"], resources: ["*"]}]
       })
 
-    assert {:ok, %{status: 403}} = Req.get(url, retry: false)
+    assert {:ok, %{status: 403}} = TestHTTP.get(url, retry: false)
     {:ok, _} = Policy.update_policy(policy.id, %{statements: policy.statements})
     {:ok, _} = AccessKey.deactivate_key(credentials.access_key_id)
-    assert {:ok, %{status: 403}} = Req.get(url, retry: false)
+    assert {:ok, %{status: 403}} = TestHTTP.get(url, retry: false)
     {:ok, _} = AccessKey.activate_key(credentials.access_key_id)
     {:ok, _} = User.suspend_user(user.id)
-    assert {:ok, %{status: 403}} = Req.get(url, retry: false)
+    assert {:ok, %{status: 403}} = TestHTTP.get(url, retry: false)
     {:ok, _} = User.activate_user(user.id)
-    assert {:ok, %{status: 200}} = Req.get(url, retry: false)
+    assert {:ok, %{status: 200}} = TestHTTP.get(url, retry: false)
 
     expired =
       presign(credentials, "/#{bucket}/private",
@@ -330,12 +331,12 @@ defmodule ExStorageServiceS3.AuthorizationHTTPTest do
         expires: 1
       )
 
-    assert {:ok, %{status: 403}} = Req.get(expired, retry: false)
+    assert {:ok, %{status: 403}} = TestHTTP.get(expired, retry: false)
   end
 
-  # Req signs independently of ESS; the socket sends the exact signed request target.
+  # The signer is independent of ESS; the socket sends the exact signed request target.
   defp signed_headers(credentials, path) do
-    Req.Utils.aws_sigv4_headers(
+    TestHTTP.sigv4_headers(
       access_key_id: credentials.access_key_id,
       secret_access_key: credentials.secret_access_key,
       region: "us-east-1",
@@ -376,7 +377,7 @@ defmodule ExStorageServiceS3.AuthorizationHTTPTest do
   end
 
   defp signed(credentials, method, path, opts \\ []) do
-    Req.request(
+    TestHTTP.request(
       Keyword.merge(
         [
           method: method,
@@ -395,7 +396,7 @@ defmodule ExStorageServiceS3.AuthorizationHTTPTest do
   end
 
   defp presign(credentials, path, opts \\ []) do
-    Req.Utils.aws_sigv4_url(
+    TestHTTP.presign_url(
       Keyword.merge(
         [
           access_key_id: credentials.access_key_id,
@@ -410,7 +411,6 @@ defmodule ExStorageServiceS3.AuthorizationHTTPTest do
         opts
       )
     )
-    |> URI.to_string()
   end
 
   defp grant(user_id, actions, resources) do

@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.UploadIntegrityHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{AccessKey, Policy, User}
   alias ExStorageService.Metadata
   alias ExStorageService.Storage.Versioning
@@ -185,7 +186,7 @@ defmodule ExStorageServiceS3.UploadIntegrityHTTPTest do
     url = Presigned.generate_url(context.bucket, "presigned", options)
 
     assert %{status: 200} =
-             Req.put!(url,
+             TestHTTP.put!(url,
                body: "presigned body",
                headers: [{"content-type", "text/plain"}],
                retry: false,
@@ -193,7 +194,7 @@ defmodule ExStorageServiceS3.UploadIntegrityHTTPTest do
              )
 
     assert %{status: 403} =
-             Req.put!(url,
+             TestHTTP.put!(url,
                body: "bad",
                headers: [{"content-type", "application/json"}],
                retry: false,
@@ -201,7 +202,7 @@ defmodule ExStorageServiceS3.UploadIntegrityHTTPTest do
              )
 
     assert %{status: 403} =
-             Req.put!(url <> "&response-content-type=text%2Fhtml",
+             TestHTTP.put!(url <> "&response-content-type=text%2Fhtml",
                body: "bad",
                headers: [{"content-type", "text/plain"}],
                retry: false,
@@ -211,7 +212,7 @@ defmodule ExStorageServiceS3.UploadIntegrityHTTPTest do
     :ok = AccessKey.delete_key(context.key.access_key_id)
 
     assert %{status: 403} =
-             Req.put!(url,
+             TestHTTP.put!(url,
                body: "bad",
                headers: [{"content-type", "text/plain"}],
                retry: false,
@@ -229,7 +230,7 @@ defmodule ExStorageServiceS3.UploadIntegrityHTTPTest do
 
   defp raw(method, path, body, headers),
     do:
-      Req.request!(
+      TestHTTP.request!(
         url: @base <> path,
         method: method,
         body: body,

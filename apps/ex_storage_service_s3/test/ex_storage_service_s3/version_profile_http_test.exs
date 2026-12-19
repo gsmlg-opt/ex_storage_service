@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.VersionProfileHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{User, AccessKey, Policy}
   alias ExStorageService.{Metadata, ObjectService}
   alias ExStorageService.Storage.Versioning
@@ -114,7 +115,7 @@ defmodule ExStorageServiceS3.VersionProfileHTTPTest do
   end
 
   defp signed(ctx, method, path, headers \\ []) do
-    Req.request!(
+    TestHTTP.request!(
       method: method,
       url: @base <> path,
       headers: headers,

@@ -40,7 +40,7 @@ defmodule ExStorageServiceS3.MixProject do
       ex_storage_service_dep(),
       {:gaoxy_http, "~> 0.16.1"},
       {:plug, "~> 1.16"},
-      {:req, "~> 0.6", only: :test}
+      {:http_fetch, "~> 1.0.1", only: :test}
     ] ++ sdk_test_dep()
   end
 

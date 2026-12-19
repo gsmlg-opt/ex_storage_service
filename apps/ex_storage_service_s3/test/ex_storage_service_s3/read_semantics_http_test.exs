@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.ReadSemanticsHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{AccessKey, Policy, User}
   alias ExStorageService.{Metadata, ObjectService}
 
@@ -58,7 +59,7 @@ defmodule ExStorageServiceS3.ReadSemanticsHTTPTest do
     assert response.headers["expires"] == ["Thu, 01 Jan 2037 00:00:00 GMT"]
 
     presigned =
-      Req.Utils.aws_sigv4_url(
+      TestHTTP.presign_url(
         access_key_id: ctx.key.access_key_id,
         secret_access_key: ctx.key.secret_access_key,
         region: "us-east-1",
@@ -69,13 +70,14 @@ defmodule ExStorageServiceS3.ReadSemanticsHTTPTest do
         query: URI.query_decoder(query) |> Enum.to_list(),
         expires: 3600
       )
-      |> URI.to_string()
 
-    range = Req.get!(presigned, headers: [{"range", "bytes=1-3"}], retry: false)
+    range = TestHTTP.get!(presigned, headers: [{"range", "bytes=1-3"}], retry: false)
     assert range.status == 206
     assert range.body == "bje"
     assert range.headers["content-type"] == ["application/x-custom"]
-    assert Req.get!(presigned <> "&response-content-type=text/plain", retry: false).status == 403
+
+    assert TestHTTP.get!(presigned <> "&response-content-type=text/plain", retry: false).status ==
+             403
   end
 
   test "override injection and duplicate values never become response headers", ctx do
@@ -161,7 +163,7 @@ defmodule ExStorageServiceS3.ReadSemanticsHTTPTest do
   end
 
   defp signed(key, method, url, headers \\ []) do
-    Req.request!(
+    TestHTTP.request!(
       method: method,
       url: url,
       headers: headers,

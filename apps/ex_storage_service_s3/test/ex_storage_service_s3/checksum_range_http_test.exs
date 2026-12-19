@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.ChecksumRangeHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.Metadata
   alias ExStorageService.Storage.Versioning
   @base "http://localhost:#{Application.compile_env(:ex_storage_service, :s3_port, 9001)}"
@@ -17,29 +18,29 @@ defmodule ExStorageServiceS3.ChecksumRangeHTTPTest do
       url = @base <> "/#{bucket}/key"
 
       put =
-        Req.put!(url,
+        TestHTTP.put!(url,
           retry: false,
           body: "0123456789",
           headers: [{"x-amz-checksum-sha256", checksum}]
         )
 
       assert put.status == 200
-      full = Req.get!(url, retry: false)
+      full = TestHTTP.get!(url, retry: false)
       assert full.body == "0123456789"
-      assert Req.Response.get_header(full, "x-amz-checksum-sha256") == [checksum]
+      assert TestHTTP.get_header(full, "x-amz-checksum-sha256") == [checksum]
 
       targets =
         if enabled,
-          do: [url, url <> "?versionId=" <> hd(Req.Response.get_header(put, "x-amz-version-id"))],
+          do: [url, url <> "?versionId=" <> hd(TestHTTP.get_header(put, "x-amz-version-id"))],
           else: [url]
 
       for target <- targets do
-        partial = Req.get!(target, retry: false, headers: [{"range", "bytes=2-5"}])
+        partial = TestHTTP.get!(target, retry: false, headers: [{"range", "bytes=2-5"}])
         assert partial.status == 206
         assert partial.body == "2345"
-        assert Req.Response.get_header(partial, "content-range") == ["bytes 2-5/10"]
-        assert Req.Response.get_header(partial, "x-amz-checksum-sha256") == []
-        assert Req.Response.get_header(partial, "x-amz-checksum-type") == []
+        assert TestHTTP.get_header(partial, "content-range") == ["bytes 2-5/10"]
+        assert TestHTTP.get_header(partial, "x-amz-checksum-sha256") == []
+        assert TestHTTP.get_header(partial, "x-amz-checksum-type") == []
       end
     end
   end

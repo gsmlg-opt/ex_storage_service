@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.VersionListingHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{User, AccessKey, Policy}
   alias ExStorageService.{Metadata, ObjectService}
   alias ExStorageService.Storage.Versioning
@@ -206,7 +207,7 @@ defmodule ExStorageServiceS3.VersionListingHTTPTest do
       )
 
   defp signed(ctx, path) do
-    Req.get!(@base <> path,
+    TestHTTP.get!(@base <> path,
       retry: false,
       decode_body: false,
       aws_sigv4: [

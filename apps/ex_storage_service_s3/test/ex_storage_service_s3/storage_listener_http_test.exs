@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.StorageListenerHTTPTest do
   use ExUnit.Case, async: false
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{AccessKey, Policy, User}
   alias ExStorageService.{Metadata, ObjectService}
 
@@ -62,9 +63,9 @@ defmodule ExStorageServiceS3.StorageListenerHTTPTest do
     body = :binary.copy(<<0, 255, 31, 139>>, div(9 * 1_048_576, 4))
     options = [retry: false, decode_body: false, aws_sigv4: credentials(ctx.key)]
 
-    assert %{status: 200} = Req.put!(url, [body: body] ++ options)
-    assert %{status: 200, body: ^body} = Req.get!(url, options)
-    head = Req.head!(url, options)
+    assert %{status: 200} = TestHTTP.put!(url, [body: body] ++ options)
+    assert %{status: 200, body: ^body} = TestHTTP.get!(url, options)
+    head = TestHTTP.head!(url, options)
     assert head.status == 200
     assert head.body == ""
     assert head.headers["content-length"] == [Integer.to_string(byte_size(body))]
@@ -84,18 +85,18 @@ defmodule ExStorageServiceS3.StorageListenerHTTPTest do
     body = :binary.copy(<<0, 255, 31, 139>>, 16_384)
     size = byte_size(body)
 
-    assert %Req.Response{status: 200} = put = signed_h2_request(ctx, port, :put, body)
+    assert %TestHTTP.Response{status: 200} = put = signed_h2_request(ctx, port, :put, body)
     assert put.body == ""
 
-    assert %Req.Response{status: 200} = head = signed_h2_request(ctx, port, :head)
+    assert %TestHTTP.Response{status: 200} = head = signed_h2_request(ctx, port, :head)
     assert head.headers["content-length"] == [Integer.to_string(size)]
     assert head.body == ""
 
-    assert %Req.Response{status: 200} = get = signed_h2_request(ctx, port, :get)
+    assert %TestHTTP.Response{status: 200} = get = signed_h2_request(ctx, port, :get)
     assert get.headers["content-length"] == [Integer.to_string(size)]
     assert get.body == body
 
-    assert %Req.Response{status: 206} =
+    assert %TestHTTP.Response{status: 206} =
              range = signed_h2_request(ctx, port, :get, "", [{"range", "bytes=7-15"}])
 
     assert range.headers["content-range"] == ["bytes 7-15/#{size}"]
@@ -122,7 +123,7 @@ defmodule ExStorageServiceS3.StorageListenerHTTPTest do
       assert byte_size(encoded) > 9
 
       headers =
-        Req.Utils.aws_sigv4_headers(
+        TestHTTP.sigv4_headers(
           credentials(ctx.key) ++
             [
               datetime: DateTime.utc_now(),
@@ -138,24 +139,25 @@ defmodule ExStorageServiceS3.StorageListenerHTTPTest do
             ]
         )
 
-      assert %{status: ^status} = Req.put!(url, body: encoded, headers: headers, retry: false)
+      assert %{status: ^status} =
+               TestHTTP.put!(url, body: encoded, headers: headers, retry: false)
     end
 
     assert %{status: 200, body: "123456789"} =
-             Req.get!(url, retry: false, decode_body: false, aws_sigv4: credentials(ctx.key))
+             TestHTTP.get!(url, retry: false, decode_body: false, aws_sigv4: credentials(ctx.key))
   end
 
   defp signed_h2_request(ctx, port, method, body \\ "", headers \\ []) do
     url = "http://localhost:#{port}/#{ctx.bucket}/h2"
 
     headers =
-      Req.Utils.aws_sigv4_headers(
+      TestHTTP.sigv4_headers(
         credentials(ctx.key) ++
           [datetime: DateTime.utc_now(), method: method, url: url, body: body, headers: headers]
       )
 
     # Force prior-knowledge H2 with no HTTP/1 fallback.
-    Req.request!(
+    TestHTTP.request!(
       url: url,
       method: method,
       headers: headers,
@@ -215,7 +217,7 @@ defmodule ExStorageServiceS3.StorageListenerHTTPTest do
     path = "/#{ctx.bucket}/#{name}"
 
     headers =
-      Req.Utils.aws_sigv4_headers(
+      TestHTTP.sigv4_headers(
         credentials(ctx.key) ++
           [
             datetime: DateTime.utc_now(),
@@ -249,7 +251,7 @@ defmodule ExStorageServiceS3.StorageListenerHTTPTest do
     path = "/#{ctx.bucket}/large"
 
     headers =
-      Req.Utils.aws_sigv4_headers(
+      TestHTTP.sigv4_headers(
         credentials(ctx.key) ++
           [
             datetime: DateTime.utc_now(),

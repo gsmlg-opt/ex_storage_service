@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.GatewayAttributesHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.CloudCache.Config
   alias ExStorageService.{Metadata, ObjectService}
   alias ExStorageServiceS3.Handlers.Object.CloudCopy
@@ -106,7 +107,7 @@ defmodule ExStorageServiceS3.GatewayAttributesHTTPTest do
     url = @base <> "/#{context.bucket}/object"
 
     response =
-      Req.put!(url,
+      TestHTTP.put!(url,
         retry: false,
         body: body,
         headers: [
@@ -122,18 +123,18 @@ defmodule ExStorageServiceS3.GatewayAttributesHTTPTest do
       )
 
     assert response.status == 200
-    assert Req.Response.get_header(response, "x-amz-checksum-crc32") == [checksum]
+    assert TestHTTP.get_header(response, "x-amz-checksum-crc32") == [checksum]
     saved = Agent.get(context.agent, &Map.fetch!(&1, "/remote/object"))
     assert saved.body == body
     assert {"x-amz-checksum-crc32", checksum} in saved.headers
     assert {"content-encoding", "gzip"} in saved.headers
     assert {"content-language", "fr"} in saved.headers
-    head = Req.head!(url, retry: false)
+    head = TestHTTP.head!(url, retry: false)
     assert head.status == 200
-    assert Req.Response.get_header(head, "x-amz-checksum-crc32") == [checksum]
-    assert Req.Response.get_header(head, "content-type") == ["application/x-gateway"]
-    assert Req.Response.get_header(head, "content-encoding") == ["gzip"]
-    assert Req.Response.get_header(head, "x-amz-meta-owner") == ["initial"]
+    assert TestHTTP.get_header(head, "x-amz-checksum-crc32") == [checksum]
+    assert TestHTTP.get_header(head, "content-type") == ["application/x-gateway"]
+    assert TestHTTP.get_header(head, "content-encoding") == ["gzip"]
+    assert TestHTTP.get_header(head, "x-amz-meta-owner") == ["initial"]
     assert Agent.get(context.agent, & &1.checksum_mode) == ["ENABLED"]
   end
 
@@ -142,9 +143,9 @@ defmodule ExStorageServiceS3.GatewayAttributesHTTPTest do
     alias ExStorageService.CloudCache.LocalStore
 
     url = @base <> "/#{context.bucket}/conditional"
-    first = Req.put!(url, body: "first", retry: false, headers: [{"if-none-match", "*"}])
+    first = TestHTTP.put!(url, body: "first", retry: false, headers: [{"if-none-match", "*"}])
     assert first.status == 200
-    [etag] = Req.Response.get_header(first, "etag")
+    [etag] = TestHTTP.get_header(first, "etag")
     assert {:ok, original} = Metadata.get_object_meta(context.bucket, "conditional")
     assert {:ok, cached} = LocalStore.get(context.bucket, "conditional")
     assert File.read!(cached) == "first"
@@ -154,7 +155,7 @@ defmodule ExStorageServiceS3.GatewayAttributesHTTPTest do
     end)
 
     for headers <- [[{"if-none-match", "*"}], [{"if-match", etag}]] do
-      rejected = Req.put!(url, body: "rejected", retry: false, headers: headers)
+      rejected = TestHTTP.put!(url, body: "rejected", retry: false, headers: headers)
       assert rejected.status == 412
       assert rejected.body =~ "<Code>PreconditionFailed</Code>"
       assert {:ok, ^original} = Metadata.get_object_meta(context.bucket, "conditional")
@@ -169,7 +170,7 @@ defmodule ExStorageServiceS3.GatewayAttributesHTTPTest do
     external_etag = "\"" <> Base.encode16(:crypto.hash(:md5, "external"), case: :lower) <> "\""
 
     accepted =
-      Req.put!(url, body: "updated", retry: false, headers: [{"if-match", external_etag}])
+      TestHTTP.put!(url, body: "updated", retry: false, headers: [{"if-match", external_etag}])
 
     assert accepted.status == 200
     assert Agent.get(context.agent, &Map.fetch!(&1, "/remote/conditional")).body == "updated"

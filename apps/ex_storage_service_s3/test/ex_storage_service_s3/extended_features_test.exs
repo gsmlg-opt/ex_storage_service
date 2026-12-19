@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.ExtendedFeaturesTest do
   use ExUnit.Case, async: false
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageServiceS3.Presigned
   alias ExStorageService.Storage.Versioning
   alias ExStorageService.Storage.Lifecycle
@@ -12,23 +13,23 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
   defp unique_bucket, do: "test-ext-#{:erlang.unique_integer([:positive])}"
 
   defp create_bucket(bucket) do
-    {:ok, _} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, _} = TestHTTP.put("#{@base_url}/#{bucket}", body: "")
     bucket
   end
 
   defp cleanup_bucket(bucket) do
-    case Req.get("#{@base_url}/#{bucket}?list-type=2") do
+    case TestHTTP.get("#{@base_url}/#{bucket}?list-type=2") do
       {:ok, %{status: 200, body: body}} ->
         Regex.scan(~r/<Key>([^<]+)<\/Key>/, body)
         |> Enum.each(fn [_, key] ->
-          Req.delete("#{@base_url}/#{bucket}/#{key}")
+          TestHTTP.delete("#{@base_url}/#{bucket}/#{key}")
         end)
 
       _ ->
         :ok
     end
 
-    Req.delete("#{@base_url}/#{bucket}")
+    TestHTTP.delete("#{@base_url}/#{bucket}")
 
     # Clean up Concord keys
     Concord.delete("bucket_versioning:#{bucket}")
@@ -361,7 +362,7 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       bucket = create_bucket(unique_bucket())
 
       # Get versioning — should be empty/disabled
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}?versioning")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}?versioning")
       assert resp.status == 200
       assert String.contains?(resp.body, "VersioningConfiguration")
       refute String.contains?(resp.body, "<Status>")
@@ -375,7 +376,7 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       """
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}?versioning",
+        TestHTTP.put("#{@base_url}/#{bucket}?versioning",
           body: versioning_xml,
           headers: [{"content-type", "application/xml"}]
         )
@@ -383,7 +384,7 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       assert resp.status == 200
 
       # Verify versioning is enabled
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}?versioning")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}?versioning")
       assert resp.status == 200
       assert String.contains?(resp.body, "<Status>Enabled</Status>")
 
@@ -402,7 +403,7 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       """
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}?versioning",
+        TestHTTP.put("#{@base_url}/#{bucket}?versioning",
           body: versioning_xml,
           headers: [{"content-type", "application/xml"}]
         )
@@ -498,7 +499,7 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       bucket = create_bucket(unique_bucket())
 
       # Get lifecycle — should be 404 when none configured
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}?lifecycle")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}?lifecycle")
       assert resp.status == 404
 
       # Put lifecycle rules
@@ -515,7 +516,7 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       """
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}?lifecycle",
+        TestHTTP.put("#{@base_url}/#{bucket}?lifecycle",
           body: lifecycle_xml,
           headers: [{"content-type", "application/xml"}]
         )
@@ -523,13 +524,13 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       assert resp.status == 200
 
       # Get lifecycle rules
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}?lifecycle")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}?lifecycle")
       assert resp.status == 200
       assert String.contains?(resp.body, "expire-logs")
       assert String.contains?(resp.body, "30")
 
       # Delete lifecycle
-      {:ok, resp} = Req.delete("#{@base_url}/#{bucket}?lifecycle")
+      {:ok, resp} = TestHTTP.delete("#{@base_url}/#{bucket}?lifecycle")
       assert resp.status == 204
 
       cleanup_bucket(bucket)
@@ -554,14 +555,14 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       """
 
       {:ok, put_resp} =
-        Req.put("#{@base_url}/#{bucket}?lifecycle",
+        TestHTTP.put("#{@base_url}/#{bucket}?lifecycle",
           body: lifecycle_xml,
           headers: [{"content-type", "application/xml"}]
         )
 
       assert put_resp.status == 200
 
-      {:ok, get_resp} = Req.get("#{@base_url}/#{bucket}?lifecycle")
+      {:ok, get_resp} = TestHTTP.get("#{@base_url}/#{bucket}?lifecycle")
       assert get_resp.status == 200
       assert String.contains?(get_resp.body, "<ID>pack-archive</ID>")
       assert String.contains?(get_resp.body, "<Transition><Days>7</Days>")
@@ -587,7 +588,7 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       """
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}?lifecycle",
+        TestHTTP.put("#{@base_url}/#{bucket}?lifecycle",
           body: lifecycle_xml,
           headers: [{"content-type", "application/xml"}]
         )
@@ -667,7 +668,7 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       bucket = create_bucket(unique_bucket())
 
       # Get notification — should return empty config
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}?notification")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}?notification")
       assert resp.status == 200
       assert String.contains?(resp.body, "NotificationConfiguration")
 
@@ -685,7 +686,7 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       """
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}?notification",
+        TestHTTP.put("#{@base_url}/#{bucket}?notification",
           body: notification_xml,
           headers: [{"content-type", "application/xml"}]
         )
@@ -693,13 +694,13 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       assert resp.status == 200
 
       # Get notification config
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}?notification")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}?notification")
       assert resp.status == 200
       assert String.contains?(resp.body, "notify-all")
       assert String.contains?(resp.body, "https://example.com/webhook")
 
       # Delete notification
-      {:ok, resp} = Req.delete("#{@base_url}/#{bucket}?notification")
+      {:ok, resp} = TestHTTP.delete("#{@base_url}/#{bucket}?notification")
       assert resp.status == 204
 
       cleanup_bucket(bucket)
@@ -721,7 +722,7 @@ defmodule ExStorageServiceS3.ExtendedFeaturesTest do
       """
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}?notification",
+        TestHTTP.put("#{@base_url}/#{bucket}?notification",
           body: notification_xml,
           headers: [{"content-type", "application/xml"}]
         )

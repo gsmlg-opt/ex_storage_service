@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.TaggingAuthorizationHTTPTest do
   use ExUnit.Case, async: false
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{AccessKey, Policy, User}
   alias ExStorageService.{Metadata, ObjectService}
   alias ExStorageService.Storage.{Multipart, Versioning}
@@ -207,7 +208,7 @@ defmodule ExStorageServiceS3.TaggingAuthorizationHTTPTest do
   end
 
   defp signed(ctx, method, path, body, headers) do
-    Req.request!(
+    TestHTTP.request!(
       method: method,
       url: "#{@base}/#{ctx.bucket}/#{path}",
       body: body,

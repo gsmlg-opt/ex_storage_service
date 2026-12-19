@@ -356,7 +356,8 @@ server-side paging controls.
 Storage requests set `decode_body: false` to preserve stored gzip/deflate object
 bytes and their Content-Encoding metadata. This uses the raw response support
 released in [http_fetch#27](https://github.com/gsmlg-dev/http_fetch/issues/27).
-Independent S3 test clients use Req; production object requests use `http_fetch`.
+Independent S3 test clients sign with the SDK signer over `http_fetch`; production
+object requests use `http_fetch`.
 
 Repository layout:
 

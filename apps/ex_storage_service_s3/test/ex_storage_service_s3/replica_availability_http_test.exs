@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.ReplicaAvailabilityHTTPTest do
   use ExUnit.Case, async: true
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.Cluster.{BlobDescriptor, ReplicaAck, WriteCoordinator}
   alias ExStorageServiceS3.Handlers.Shared
 
@@ -51,7 +52,7 @@ defmodule ExStorageServiceS3.ReplicaAvailabilityHTTPTest do
     url = "http://127.0.0.1:#{port}/bucket/key"
 
     for method <- [:put, :head] do
-      response = Req.request!(method: method, url: url, retry: false)
+      response = TestHTTP.request!(method: method, url: url, retry: false)
       assert response.status == 503
       assert response.headers["x-amz-request-id"] == ["stale-replica-http"]
 

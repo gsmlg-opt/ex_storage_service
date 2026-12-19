@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.InternalRequestKeysHTTPTest do
   use ExUnit.Case, async: false
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{AccessKey, Policy, User}
   alias ExStorageService.{Metadata, ObjectService}
   alias ExStorageService.Storage.Versioning
@@ -171,7 +172,7 @@ defmodule ExStorageServiceS3.InternalRequestKeysHTTPTest do
   end
 
   defp signed(ctx, method, path, headers \\ [], body \\ nil) do
-    Req.request!(
+    TestHTTP.request!(
       method: method,
       url: @base <> path,
       headers: headers,

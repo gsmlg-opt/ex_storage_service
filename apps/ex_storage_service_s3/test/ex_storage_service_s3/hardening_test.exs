@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.HardeningTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
 
   @s3_port Application.compile_env(:ex_storage_service, :s3_port, 9001)
   @base_url "http://localhost:#{@s3_port}"
@@ -7,29 +8,29 @@ defmodule ExStorageServiceS3.HardeningTest do
   defp unique_bucket, do: "hardening-test-#{:erlang.unique_integer([:positive])}"
 
   defp create_bucket(bucket) do
-    {:ok, _} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, _} = TestHTTP.put("#{@base_url}/#{bucket}", body: "")
     bucket
   end
 
   defp put_object(bucket, key, body, opts \\ []) do
     headers = Keyword.get(opts, :headers, [{"content-type", "text/plain"}])
-    {:ok, resp} = Req.put("#{@base_url}/#{bucket}/#{key}", body: body, headers: headers)
+    {:ok, resp} = TestHTTP.put("#{@base_url}/#{bucket}/#{key}", body: body, headers: headers)
     resp
   end
 
   defp cleanup_bucket(bucket) do
-    case Req.get("#{@base_url}/#{bucket}?list-type=2") do
+    case TestHTTP.get("#{@base_url}/#{bucket}?list-type=2") do
       {:ok, %{status: 200, body: body}} ->
         Regex.scan(~r/<Key>([^<]+)<\/Key>/, body)
         |> Enum.each(fn [_, key] ->
-          Req.delete("#{@base_url}/#{bucket}/#{key}")
+          TestHTTP.delete("#{@base_url}/#{bucket}/#{key}")
         end)
 
       _ ->
         :ok
     end
 
-    Req.delete("#{@base_url}/#{bucket}")
+    TestHTTP.delete("#{@base_url}/#{bucket}")
   end
 
   # ── Range Header Tests ──
@@ -41,7 +42,7 @@ defmodule ExStorageServiceS3.HardeningTest do
       put_object(bucket, "range-test.txt", content)
 
       {:ok, resp} =
-        Req.get("#{@base_url}/#{bucket}/range-test.txt",
+        TestHTTP.get("#{@base_url}/#{bucket}/range-test.txt",
           headers: [{"range", "bytes=0-4"}],
           raw: true
         )
@@ -60,7 +61,7 @@ defmodule ExStorageServiceS3.HardeningTest do
       put_object(bucket, "range-suffix.txt", content)
 
       {:ok, resp} =
-        Req.get("#{@base_url}/#{bucket}/range-suffix.txt",
+        TestHTTP.get("#{@base_url}/#{bucket}/range-suffix.txt",
           headers: [{"range", "bytes=-9"}],
           raw: true
         )
@@ -77,7 +78,7 @@ defmodule ExStorageServiceS3.HardeningTest do
       put_object(bucket, "range-open.txt", content)
 
       {:ok, resp} =
-        Req.get("#{@base_url}/#{bucket}/range-open.txt",
+        TestHTTP.get("#{@base_url}/#{bucket}/range-open.txt",
           headers: [{"range", "bytes=7-"}],
           raw: true
         )
@@ -94,7 +95,7 @@ defmodule ExStorageServiceS3.HardeningTest do
       put_object(bucket, "range-invalid.txt", content)
 
       {:ok, resp} =
-        Req.get("#{@base_url}/#{bucket}/range-invalid.txt",
+        TestHTTP.get("#{@base_url}/#{bucket}/range-invalid.txt",
           headers: [{"range", "bytes=100-200"}],
           raw: true
         )
@@ -109,7 +110,7 @@ defmodule ExStorageServiceS3.HardeningTest do
       bucket = create_bucket(unique_bucket())
       put_object(bucket, "no-range.txt", "full content")
 
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/no-range.txt")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/no-range.txt")
 
       assert resp.status == 200
       assert resp.headers["accept-ranges"] == ["bytes"]
@@ -168,12 +169,12 @@ defmodule ExStorageServiceS3.HardeningTest do
       put_object(bucket, "etag-test.txt", "etag content")
 
       # First, get the ETag
-      {:ok, head_resp} = Req.head("#{@base_url}/#{bucket}/etag-test.txt")
+      {:ok, head_resp} = TestHTTP.head("#{@base_url}/#{bucket}/etag-test.txt")
       [etag] = head_resp.headers["etag"]
 
       # Request with matching If-None-Match
       {:ok, resp} =
-        Req.get("#{@base_url}/#{bucket}/etag-test.txt",
+        TestHTTP.get("#{@base_url}/#{bucket}/etag-test.txt",
           headers: [{"if-none-match", etag}],
           raw: true
         )
@@ -188,7 +189,7 @@ defmodule ExStorageServiceS3.HardeningTest do
       put_object(bucket, "conditional-precedence.txt", "current content")
 
       {:ok, resp} =
-        Req.get("#{@base_url}/#{bucket}/conditional-precedence.txt",
+        TestHTTP.get("#{@base_url}/#{bucket}/conditional-precedence.txt",
           headers: [
             {"if-none-match", "\"different-etag\""},
             {"if-modified-since", "Thu, 01 Jan 2099 00:00:00 GMT"}
@@ -206,7 +207,7 @@ defmodule ExStorageServiceS3.HardeningTest do
       put_object(bucket, "etag-mismatch.txt", "some content")
 
       {:ok, resp} =
-        Req.get("#{@base_url}/#{bucket}/etag-mismatch.txt",
+        TestHTTP.get("#{@base_url}/#{bucket}/etag-mismatch.txt",
           headers: [{"if-none-match", "\"wrong-etag\""}],
           raw: true
         )
@@ -220,11 +221,11 @@ defmodule ExStorageServiceS3.HardeningTest do
       bucket = create_bucket(unique_bucket())
       put_object(bucket, "head-etag.txt", "head etag test")
 
-      {:ok, head_resp} = Req.head("#{@base_url}/#{bucket}/head-etag.txt")
+      {:ok, head_resp} = TestHTTP.head("#{@base_url}/#{bucket}/head-etag.txt")
       [etag] = head_resp.headers["etag"]
 
       {:ok, resp} =
-        Req.head("#{@base_url}/#{bucket}/head-etag.txt",
+        TestHTTP.head("#{@base_url}/#{bucket}/head-etag.txt",
           headers: [{"if-none-match", etag}]
         )
 
@@ -243,7 +244,7 @@ defmodule ExStorageServiceS3.HardeningTest do
       future_date = "Thu, 01 Jan 2099 00:00:00 GMT"
 
       {:ok, resp} =
-        Req.get("#{@base_url}/#{bucket}/ims-test.txt",
+        TestHTTP.get("#{@base_url}/#{bucket}/ims-test.txt",
           headers: [{"if-modified-since", future_date}],
           raw: true
         )
@@ -261,7 +262,7 @@ defmodule ExStorageServiceS3.HardeningTest do
       past_date = "Thu, 01 Jan 2000 00:00:00 GMT"
 
       {:ok, resp} =
-        Req.get("#{@base_url}/#{bucket}/ims-old.txt",
+        TestHTTP.get("#{@base_url}/#{bucket}/ims-old.txt",
           headers: [{"if-modified-since", past_date}],
           raw: true
         )
@@ -278,7 +279,7 @@ defmodule ExStorageServiceS3.HardeningTest do
       future_date = "Thu, 01 Jan 2099 00:00:00 GMT"
 
       {:ok, resp} =
-        Req.head("#{@base_url}/#{bucket}/head-ims.txt",
+        TestHTTP.head("#{@base_url}/#{bucket}/head-ims.txt",
           headers: [{"if-modified-since", future_date}]
         )
 
@@ -335,7 +336,7 @@ defmodule ExStorageServiceS3.HardeningTest do
         100 -> :ok
       end
 
-      {:ok, _resp} = Req.get("#{@base_url}/#{bucket}/telemetry-test.txt")
+      {:ok, _resp} = TestHTTP.get("#{@base_url}/#{bucket}/telemetry-test.txt")
 
       assert_receive {:telemetry_stop, ^ref, measurements, metadata}, 5000
       assert is_integer(measurements.duration)

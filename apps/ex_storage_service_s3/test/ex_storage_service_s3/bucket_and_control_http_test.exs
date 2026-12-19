@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.BucketAndControlHTTPTest do
   use ExUnit.Case, async: false
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{AccessKey, Policy, User}
   alias ExStorageService.{Metadata, ObjectService}
   alias ExStorageService.Storage.{Multipart, Versioning}
@@ -139,7 +140,7 @@ defmodule ExStorageServiceS3.BucketAndControlHTTPTest do
   end
 
   defp signed(credentials, method, path, headers \\ [], body \\ nil) do
-    Req.request!(
+    TestHTTP.request!(
       method: method,
       url: @base <> path,
       headers: headers,

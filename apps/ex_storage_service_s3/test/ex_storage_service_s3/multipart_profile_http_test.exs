@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.{Metadata, ObjectService}
   alias ExStorageService.Storage.{Multipart, Versioning}
   @base "http://localhost:#{Application.compile_env(:ex_storage_service, :s3_port, 9001)}"
@@ -19,7 +20,7 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
     :ok = Versioning.set_versioning(bucket, :enabled)
 
     response =
-      Req.post!(@base <> "/#{bucket}/key?uploads",
+      TestHTTP.post!(@base <> "/#{bucket}/key?uploads",
         retry: false,
         body: "",
         headers: [
@@ -43,15 +44,15 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
     checksum = Base.encode64(crc)
 
     part =
-      Req.put!(@base <> "/#{bucket}/key?uploadId=#{upload}&partNumber=1",
+      TestHTTP.put!(@base <> "/#{bucket}/key?uploadId=#{upload}&partNumber=1",
         retry: false,
         body: bytes,
         headers: [{"x-amz-checksum-crc32", checksum}, {"x-amz-sdk-checksum-algorithm", "CRC32"}]
       )
 
     assert part.status == 200
-    assert Req.Response.get_header(part, "x-amz-checksum-crc32") == [checksum]
-    [etag] = Req.Response.get_header(part, "etag")
+    assert TestHTTP.get_header(part, "x-amz-checksum-crc32") == [checksum]
+    [etag] = TestHTTP.get_header(part, "etag")
 
     xml =
       "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>#{etag}</ETag><ChecksumCRC32>#{checksum}</ChecksumCRC32></Part></CompleteMultipartUpload>"
@@ -60,7 +61,7 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
     path = @base <> "/#{bucket}/key?uploadId=#{upload}"
 
     completed =
-      Req.post!(path,
+      TestHTTP.post!(path,
         retry: false,
         body: xml,
         headers: [{"content-type", "application/xml"}, {"x-amz-checksum-crc32", composite}]
@@ -68,23 +69,23 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
 
     assert completed.status == 200
     assert completed.body =~ "<ChecksumCRC32>#{composite}</ChecksumCRC32>"
-    assert Req.Response.get_header(completed, "x-amz-checksum-crc32") == [composite]
-    [version] = Req.Response.get_header(completed, "x-amz-version-id")
+    assert TestHTTP.get_header(completed, "x-amz-checksum-crc32") == [composite]
+    [version] = TestHTTP.get_header(completed, "x-amz-version-id")
     bare = String.replace_suffix(composite, "-1", "")
 
     mc_retry =
-      Req.post!(path,
+      TestHTTP.post!(path,
         retry: false,
         body: xml,
         headers: [{"x-amz-checksum-type", "COMPOSITE"}, {"x-amz-checksum-crc32", bare}]
       )
 
     assert mc_retry.status == 200
-    assert Req.Response.get_header(mc_retry, "x-amz-checksum-crc32") == [composite]
-    assert Req.Response.get_header(mc_retry, "x-amz-version-id") == [version]
-    retry = Req.post!(path, retry: false, body: xml)
+    assert TestHTTP.get_header(mc_retry, "x-amz-checksum-crc32") == [composite]
+    assert TestHTTP.get_header(mc_retry, "x-amz-version-id") == [version]
+    retry = TestHTTP.post!(path, retry: false, body: xml)
     assert retry.status == 200
-    assert Req.Response.get_header(retry, "x-amz-version-id") == [version]
+    assert TestHTTP.get_header(retry, "x-amz-version-id") == [version]
     assert {:ok, %{metadata: metadata}} = ObjectService.head(bucket, "key")
     assert metadata.content_type == "application/x-original"
     assert metadata.content_encoding == "gzip"
@@ -100,7 +101,7 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
     for target <- ["key", "key?versionId=#{URI.encode_www_form(version)}"],
         method <- [:head, :get] do
       response =
-        Req.request!(
+        TestHTTP.request!(
           method: method,
           url: @base <> "/#{bucket}/#{target}",
           retry: false,
@@ -109,13 +110,13 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
         )
 
       assert response.status == 200
-      assert Req.Response.get_header(response, "x-amz-checksum-crc32") == [composite]
-      assert Req.Response.get_header(response, "x-amz-checksum-type") == ["COMPOSITE"]
+      assert TestHTTP.get_header(response, "x-amz-checksum-crc32") == [composite]
+      assert TestHTTP.get_header(response, "x-amz-checksum-type") == ["COMPOSITE"]
       if method == :get, do: assert(response.body == bytes)
     end
 
     copied =
-      Req.put!(@base <> "/#{bucket}/copied",
+      TestHTTP.put!(@base <> "/#{bucket}/copied",
         retry: false,
         body: "",
         headers: [{"x-amz-copy-source", "/#{bucket}/key"}]
@@ -132,7 +133,7 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
 
     for method <- [:head, :get] do
       response =
-        Req.request!(
+        TestHTTP.request!(
           method: method,
           url: @base <> "/#{bucket}/copied",
           retry: false,
@@ -141,17 +142,17 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
         )
 
       assert response.status == 200
-      assert Req.Response.get_header(response, "x-amz-checksum-crc32") == [checksum]
-      assert Req.Response.get_header(response, "x-amz-checksum-type") == ["FULL_OBJECT"]
+      assert TestHTTP.get_header(response, "x-amz-checksum-crc32") == [checksum]
+      assert TestHTTP.get_header(response, "x-amz-checksum-type") == ["FULL_OBJECT"]
       if method == :get, do: assert(response.body == bytes)
     end
 
     assert {:ok, versions} = Versioning.list_versions(bucket, "key")
     assert [%{version_id: ^version}] = versions
     assert {:ok, %{status: :completed}} = Multipart.get_upload(bucket, upload)
-    assert Req.get!(path, retry: false).status == 404
-    assert Req.delete!(path, retry: false).status == 404
-    assert Req.put!(path <> "&partNumber=1", body: "late", retry: false).status == 404
+    assert TestHTTP.get!(path, retry: false).status == 404
+    assert TestHTTP.delete!(path, retry: false).status == 404
+    assert TestHTTP.put!(path <> "&partNumber=1", body: "late", retry: false).status == 404
   end
 
   test "the five MiB minimum excludes final parts and failed completion remains retryable", %{
@@ -171,19 +172,19 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
           "<Part><PartNumber>#{number}</PartNumber><ETag>#{etag}</ETag></Part>"
         end)
 
-      Req.post!(target,
+      TestHTTP.post!(target,
         retry: false,
         body: "<CompleteMultipartUpload>#{xml}</CompleteMultipartUpload>"
       )
     end
 
     short = :binary.copy("a", minimum - 1)
-    first = Req.put!(path <> "&partNumber=1", retry: false, body: short)
-    final = Req.put!(path <> "&partNumber=2", retry: false, body: "z")
+    first = TestHTTP.put!(path <> "&partNumber=1", retry: false, body: short)
+    final = TestHTTP.put!(path <> "&partNumber=2", retry: false, body: "z")
     assert first.status == 200
     assert final.status == 200
-    [first_etag] = Req.Response.get_header(first, "etag")
-    [final_etag] = Req.Response.get_header(final, "etag")
+    [first_etag] = TestHTTP.get_header(first, "etag")
+    [final_etag] = TestHTTP.get_header(final, "etag")
     assert {:ok, parts_before} = Multipart.list_parts(bucket, upload)
 
     rejected = complete.(path, [{1, first_etag}, {2, final_etag}])
@@ -199,28 +200,28 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
 
     replacement =
       observe_replacement(fn ->
-        Req.put!(path <> "&partNumber=1", retry: false, body: boundary)
+        TestHTTP.put!(path <> "&partNumber=1", retry: false, body: boundary)
       end)
 
     assert replacement.status == 200
-    [replacement_etag] = Req.Response.get_header(replacement, "etag")
+    [replacement_etag] = TestHTTP.get_header(replacement, "etag")
     completed = complete.(path, [{1, replacement_etag}, {2, final_etag}])
     assert completed.status == 200
-    [version] = Req.Response.get_header(completed, "x-amz-version-id")
+    [version] = TestHTTP.get_header(completed, "x-amz-version-id")
     assert {:ok, [%{version_id: ^version}]} = Versioning.list_versions(bucket, "minimum")
-    received = Req.get!(@base <> "/#{bucket}/minimum", retry: false, decode_body: false)
+    received = TestHTTP.get!(@base <> "/#{bucket}/minimum", retry: false, decode_body: false)
     assert received.status == 200
     assert byte_size(received.body) == minimum + 1
     assert :crypto.hash(:sha256, received.body) == :crypto.hash(:sha256, boundary <> "z")
-    assert Req.Response.get_header(received, "x-amz-version-id") == [version]
+    assert TestHTTP.get_header(received, "x-amz-version-id") == [version]
 
     {:ok, single_upload} = Multipart.init_upload(bucket, "single-final")
     single_path = @base <> "/#{bucket}/single-final?uploadId=#{single_upload}"
-    single = Req.put!(single_path <> "&partNumber=1", retry: false, body: "q")
+    single = TestHTTP.put!(single_path <> "&partNumber=1", retry: false, body: "q")
     assert single.status == 200
-    [single_etag] = Req.Response.get_header(single, "etag")
+    [single_etag] = TestHTTP.get_header(single, "etag")
     assert complete.(single_path, [{1, single_etag}]).status == 200
-    assert Req.get!(@base <> "/#{bucket}/single-final", retry: false).body == "q"
+    assert TestHTTP.get!(@base <> "/#{bucket}/single-final", retry: false).body == "q"
     assert {:ok, [_]} = Versioning.list_versions(bucket, "single-final")
   end
 
@@ -234,20 +235,20 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
       })
 
     part =
-      Req.put!(@base <> "/#{bucket}/key?uploadId=#{upload}&partNumber=1",
+      TestHTTP.put!(@base <> "/#{bucket}/key?uploadId=#{upload}&partNumber=1",
         body: "123456789",
         retry: false
       )
 
     assert part.status == 200
-    [etag] = Req.Response.get_header(part, "etag")
+    [etag] = TestHTTP.get_header(part, "etag")
 
     xml =
       "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>#{etag}</ETag><ChecksumCRC32C>4waSgw==</ChecksumCRC32C></Part></CompleteMultipartUpload>"
 
     path = @base <> "/#{bucket}/key?uploadId=#{upload}"
 
-    assert Req.post!(path,
+    assert TestHTTP.post!(path,
              body: xml,
              retry: false,
              headers: [{"x-amz-checksum-crc32c", "AAAAAA=="}]
@@ -257,10 +258,14 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
     assert {:ok, %{status: :initiated}} = Multipart.get_upload(bucket, upload)
 
     good =
-      Req.post!(path, body: xml, retry: false, headers: [{"x-amz-checksum-crc32c", "4waSgw=="}])
+      TestHTTP.post!(path,
+        body: xml,
+        retry: false,
+        headers: [{"x-amz-checksum-crc32c", "4waSgw=="}]
+      )
 
     assert good.status == 200
-    assert Req.Response.get_header(good, "x-amz-checksum-crc32c") == ["4waSgw=="]
+    assert TestHTTP.get_header(good, "x-amz-checksum-crc32c") == ["4waSgw=="]
   end
 
   test "all negotiated checksum algorithms round-trip through multipart HTTP", %{bucket: bucket} do
@@ -281,7 +286,7 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
       key = algorithm <> "-" <> type
 
       init =
-        Req.post!(@base <> "/#{bucket}/#{key}?uploads",
+        TestHTTP.post!(@base <> "/#{bucket}/#{key}?uploads",
           retry: false,
           body: "",
           headers: [{"x-amz-checksum-algorithm", algorithm}, {"x-amz-checksum-type", type}]
@@ -295,23 +300,25 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
         MultipartChecksums.checksum_source(Source.stream(["123456789"], 9), [name])
 
       part =
-        Req.put!(@base <> "/#{bucket}/#{key}?uploadId=#{upload}&partNumber=1",
+        TestHTTP.put!(@base <> "/#{bucket}/#{key}?uploadId=#{upload}&partNumber=1",
           retry: false,
           body: "123456789",
           headers: [{"x-amz-checksum-" <> name, part_checksum}]
         )
 
       assert part.status == 200
-      [etag] = Req.Response.get_header(part, "etag")
+      [etag] = TestHTTP.get_header(part, "etag")
 
       xml =
         "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>#{etag}</ETag><Checksum#{algorithm}>#{part_checksum}</Checksum#{algorithm}></Part></CompleteMultipartUpload>"
 
-      result = Req.post!(@base <> "/#{bucket}/#{key}?uploadId=#{upload}", retry: false, body: xml)
+      result =
+        TestHTTP.post!(@base <> "/#{bucket}/#{key}?uploadId=#{upload}", retry: false, body: xml)
+
       assert result.status == 200
       assert result.body =~ "<ChecksumType>#{type}</ChecksumType>"
       {:ok, %{metadata: metadata}} = ObjectService.head(bucket, key)
-      [value] = Req.Response.get_header(result, "x-amz-checksum-" <> name)
+      [value] = TestHTTP.get_header(result, "x-amz-checksum-" <> name)
       assert metadata.checksums[name] == value
 
       if type == "FULL_OBJECT",
@@ -328,25 +335,27 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
     for number <- [1, 3, 9],
         do: assert({:ok, _} = Multipart.store_part(bucket, upload, number, "part"))
 
-    page = Req.get!(@base <> "/#{bucket}/key?uploadId=#{upload}&max-parts=2", retry: false)
+    page = TestHTTP.get!(@base <> "/#{bucket}/key?uploadId=#{upload}&max-parts=2", retry: false)
     assert page.status == 200
     assert page.body =~ "<NextPartNumberMarker>3</NextPartNumberMarker>"
     assert page.body =~ "<IsTruncated>true</IsTruncated>"
     assert length(Regex.scan(~r/<Part>/, page.body)) == 2
 
-    assert Req.get!(@base <> "/#{bucket}/key?uploadId=#{upload}&max-parts=-1", retry: false).status ==
+    assert TestHTTP.get!(@base <> "/#{bucket}/key?uploadId=#{upload}&max-parts=-1", retry: false).status ==
              400
 
     {:ok, _} = Multipart.init_upload(bucket, "tree/a")
     {:ok, _} = Multipart.init_upload(bucket, "tree/b")
-    uploads = Req.get!(@base <> "/#{bucket}?uploads&delimiter=/&max-uploads=1", retry: false)
+    uploads = TestHTTP.get!(@base <> "/#{bucket}?uploads&delimiter=/&max-uploads=1", retry: false)
     assert uploads.status == 200
     assert uploads.body =~ "<IsTruncated>true</IsTruncated>"
     assert uploads.body =~ "<NextKeyMarker>key</NextKeyMarker>"
-    zero = Req.get!(@base <> "/#{bucket}?uploads&max-uploads=0", retry: false)
+    zero = TestHTTP.get!(@base <> "/#{bucket}?uploads&max-uploads=0", retry: false)
     assert zero.status == 200
     refute zero.body =~ "<Upload>"
-    assert Req.get!(@base <> "/#{bucket}?uploads&max-uploads=1001", retry: false).status == 400
+
+    assert TestHTTP.get!(@base <> "/#{bucket}?uploads&max-uploads=1001", retry: false).status ==
+             400
   end
 
   test "strict completion XML and part order errors preserve upload and object state", %{
@@ -364,13 +373,15 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
     ]
 
     for body <- invalid do
-      response = Req.post!(@base <> "/#{bucket}/key?uploadId=#{upload}", retry: false, body: body)
+      response =
+        TestHTTP.post!(@base <> "/#{bucket}/key?uploadId=#{upload}", retry: false, body: body)
+
       assert response.status == 400
       assert response.body =~ "MalformedXML"
     end
 
     duplicate =
-      Req.post!(@base <> "/#{bucket}/key?uploadId=#{upload}",
+      TestHTTP.post!(@base <> "/#{bucket}/key?uploadId=#{upload}",
         retry: false,
         body: "<CompleteMultipartUpload>#{part}#{part}</CompleteMultipartUpload>"
       )
@@ -379,7 +390,7 @@ defmodule ExStorageServiceS3.MultipartProfileHTTPTest do
     assert duplicate.body =~ "InvalidPartOrder"
 
     empty =
-      Req.post!(@base <> "/#{bucket}/key?uploadId=#{upload}",
+      TestHTTP.post!(@base <> "/#{bucket}/key?uploadId=#{upload}",
         retry: false,
         body: "<CompleteMultipartUpload/>"
       )

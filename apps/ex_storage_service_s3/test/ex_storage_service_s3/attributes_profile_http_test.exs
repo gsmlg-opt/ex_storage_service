@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.AttributesProfileHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{User, AccessKey, Policy}
   alias ExStorageService.{Metadata, ObjectService}
   @base "http://localhost:#{Application.compile_env(:ex_storage_service, :s3_port, 9001)}"
@@ -118,7 +119,7 @@ defmodule ExStorageServiceS3.AttributesProfileHTTPTest do
   end
 
   defp signed(ctx, method, key, body \\ nil, headers \\ []) do
-    Req.request!(
+    TestHTTP.request!(
       method: method,
       url: @base <> "/" <> ctx.bucket <> "/" <> key,
       body: body,

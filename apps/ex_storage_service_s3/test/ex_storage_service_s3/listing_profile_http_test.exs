@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.ListingProfileHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{User, AccessKey, Policy}
   alias ExStorageService.{Metadata, ObjectService}
   @base "http://localhost:#{Application.compile_env(:ex_storage_service, :s3_port, 9001)}"
@@ -137,7 +138,7 @@ defmodule ExStorageServiceS3.ListingProfileHTTPTest do
   end
 
   defp get(ctx, params) do
-    Req.get!(@base <> "/" <> ctx.bucket <> "?" <> URI.encode_query(params),
+    TestHTTP.get!(@base <> "/" <> ctx.bucket <> "?" <> URI.encode_query(params),
       retry: false,
       decode_body: false,
       aws_sigv4: [

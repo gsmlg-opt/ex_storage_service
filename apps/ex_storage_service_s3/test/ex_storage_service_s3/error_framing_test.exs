@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.ErrorFramingTest do
   use ExUnit.Case, async: false
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageServiceS3.{Auth.SigV4, Handlers.Shared, Plugs.RateLimiter, Router}
 
   defmodule Server do
@@ -182,7 +183,7 @@ defmodule ExStorageServiceS3.ErrorFramingTest do
       :gen_tcp.close(socket)
 
       assert {:ok, %{status: 200, body: "ready"}} =
-               Req.get("http://localhost:#{port}/health", retry: false)
+               TestHTTP.get("http://localhost:#{port}/health", retry: false)
     end
   end
 

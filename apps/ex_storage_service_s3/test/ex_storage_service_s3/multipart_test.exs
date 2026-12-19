@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.MultipartTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
 
   @s3_port Application.compile_env(:ex_storage_service, :s3_port, 9001)
   @base_url "http://localhost:#{@s3_port}"
@@ -7,23 +8,23 @@ defmodule ExStorageServiceS3.MultipartTest do
   defp unique_bucket, do: "mpu-test-#{:erlang.unique_integer([:positive])}"
 
   defp create_bucket(bucket) do
-    {:ok, _} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, _} = TestHTTP.put("#{@base_url}/#{bucket}", body: "")
     bucket
   end
 
   defp cleanup_bucket(bucket) do
-    case Req.get("#{@base_url}/#{bucket}?list-type=2") do
+    case TestHTTP.get("#{@base_url}/#{bucket}?list-type=2") do
       {:ok, %{status: 200, body: body}} ->
         Regex.scan(~r/<Key>([^<]+)<\/Key>/, body)
         |> Enum.each(fn [_, key] ->
-          Req.delete("#{@base_url}/#{bucket}/#{key}")
+          TestHTTP.delete("#{@base_url}/#{bucket}/#{key}")
         end)
 
       _ ->
         :ok
     end
 
-    Req.delete("#{@base_url}/#{bucket}")
+    TestHTTP.delete("#{@base_url}/#{bucket}")
   end
 
   describe "multipart upload: full lifecycle" do
@@ -32,7 +33,7 @@ defmodule ExStorageServiceS3.MultipartTest do
       key = "multipart-file.bin"
 
       # 1. Initiate multipart upload
-      {:ok, resp} = Req.post("#{@base_url}/#{bucket}/#{key}?uploads", body: "")
+      {:ok, resp} = TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploads", body: "")
       assert resp.status == 200
       assert String.contains?(resp.body, "InitiateMultipartUploadResult")
       assert String.contains?(resp.body, "<Key>#{key}</Key>")
@@ -47,7 +48,7 @@ defmodule ExStorageServiceS3.MultipartTest do
       part3_data = String.duplicate("C", 512)
 
       {:ok, resp1} =
-        Req.put("#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
+        TestHTTP.put("#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
           body: part1_data
         )
 
@@ -56,7 +57,7 @@ defmodule ExStorageServiceS3.MultipartTest do
       assert etag1 != nil
 
       {:ok, resp2} =
-        Req.put("#{@base_url}/#{bucket}/#{key}?partNumber=2&uploadId=#{upload_id}",
+        TestHTTP.put("#{@base_url}/#{bucket}/#{key}?partNumber=2&uploadId=#{upload_id}",
           body: part2_data
         )
 
@@ -64,7 +65,7 @@ defmodule ExStorageServiceS3.MultipartTest do
       [etag2] = resp2.headers["etag"]
 
       {:ok, resp3} =
-        Req.put("#{@base_url}/#{bucket}/#{key}?partNumber=3&uploadId=#{upload_id}",
+        TestHTTP.put("#{@base_url}/#{bucket}/#{key}?partNumber=3&uploadId=#{upload_id}",
           body: part3_data
         )
 
@@ -82,7 +83,7 @@ defmodule ExStorageServiceS3.MultipartTest do
       """
 
       {:ok, resp} =
-        Req.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
+        TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
           body: complete_xml,
           headers: [{"content-type", "application/xml"}]
         )
@@ -92,12 +93,12 @@ defmodule ExStorageServiceS3.MultipartTest do
       assert String.contains?(resp.body, "<Key>#{key}</Key>")
 
       # 4. Verify the object exists and has correct content
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/#{key}")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
       assert resp.status == 200
       assert resp.body == part1_data <> part2_data <> part3_data
 
       # 5. Verify HEAD returns correct size
-      {:ok, resp} = Req.head("#{@base_url}/#{bucket}/#{key}")
+      {:ok, resp} = TestHTTP.head("#{@base_url}/#{bucket}/#{key}")
       assert resp.status == 200
       expected_size = byte_size(part1_data) + byte_size(part2_data) + byte_size(part3_data)
       assert resp.headers["content-length"] == [to_string(expected_size)]
@@ -115,15 +116,15 @@ defmodule ExStorageServiceS3.MultipartTest do
       """
 
       {:ok, %{status: 200}} =
-        Req.put("#{@base_url}/#{bucket}?versioning", body: versioning_xml)
+        TestHTTP.put("#{@base_url}/#{bucket}?versioning", body: versioning_xml)
 
-      {:ok, initiate_resp} = Req.post("#{@base_url}/#{bucket}/#{key}?uploads", body: "")
+      {:ok, initiate_resp} = TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploads", body: "")
       [_, upload_id] = Regex.run(~r/<UploadId>([^<]+)<\/UploadId>/, initiate_resp.body)
 
       part_data = "versioned multipart data"
 
       {:ok, upload_resp} =
-        Req.put("#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
+        TestHTTP.put("#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
           body: part_data
         )
 
@@ -137,17 +138,17 @@ defmodule ExStorageServiceS3.MultipartTest do
       """
 
       {:ok, complete_resp} =
-        Req.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
+        TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}",
           body: complete_xml,
           headers: [{"content-type", "application/xml"}]
         )
 
       assert complete_resp.status == 200
-      assert [version_id] = Req.Response.get_header(complete_resp, "x-amz-version-id")
+      assert [version_id] = TestHTTP.get_header(complete_resp, "x-amz-version-id")
       refute version_id == "null"
 
       assert {:ok, %{status: 200, body: ^part_data}} =
-               Req.get("#{@base_url}/#{bucket}/#{key}?versionId=#{version_id}")
+               TestHTTP.get("#{@base_url}/#{bucket}/#{key}?versionId=#{version_id}")
 
       cleanup_bucket(bucket)
     end
@@ -159,29 +160,29 @@ defmodule ExStorageServiceS3.MultipartTest do
       key = "abort-test.bin"
 
       # Initiate
-      {:ok, resp} = Req.post("#{@base_url}/#{bucket}/#{key}?uploads", body: "")
+      {:ok, resp} = TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploads", body: "")
       assert resp.status == 200
       [_, upload_id] = Regex.run(~r/<UploadId>([^<]+)<\/UploadId>/, resp.body)
 
       # Upload a part
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
+        TestHTTP.put("#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
           body: "some data"
         )
 
       assert resp.status == 200
 
       # Abort
-      {:ok, resp} = Req.delete("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
+      {:ok, resp} = TestHTTP.delete("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
       assert resp.status == 204
 
       # Verify upload no longer exists (list parts should fail)
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
       assert resp.status == 404
       assert String.contains?(resp.body, "NoSuchUpload")
 
       # Object should not exist
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/#{key}")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
       assert resp.status == 404
 
       cleanup_bucket(bucket)
@@ -194,22 +195,22 @@ defmodule ExStorageServiceS3.MultipartTest do
       key = "list-parts-test.bin"
 
       # Initiate
-      {:ok, resp} = Req.post("#{@base_url}/#{bucket}/#{key}?uploads", body: "")
+      {:ok, resp} = TestHTTP.post("#{@base_url}/#{bucket}/#{key}?uploads", body: "")
       [_, upload_id] = Regex.run(~r/<UploadId>([^<]+)<\/UploadId>/, resp.body)
 
       # Upload two parts
       {:ok, _} =
-        Req.put("#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
+        TestHTTP.put("#{@base_url}/#{bucket}/#{key}?partNumber=1&uploadId=#{upload_id}",
           body: "part one data"
         )
 
       {:ok, _} =
-        Req.put("#{@base_url}/#{bucket}/#{key}?partNumber=2&uploadId=#{upload_id}",
+        TestHTTP.put("#{@base_url}/#{bucket}/#{key}?partNumber=2&uploadId=#{upload_id}",
           body: "part two data!!"
         )
 
       # List parts
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
       assert resp.status == 200
       assert String.contains?(resp.body, "ListPartsResult")
       assert String.contains?(resp.body, "<PartNumber>1</PartNumber>")
@@ -221,7 +222,7 @@ defmodule ExStorageServiceS3.MultipartTest do
       assert String.contains?(resp.body, "<Size>#{byte_size("part two data!!")}</Size>")
 
       # Cleanup
-      Req.delete("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
+      TestHTTP.delete("#{@base_url}/#{bucket}/#{key}?uploadId=#{upload_id}")
       cleanup_bucket(bucket)
     end
   end
@@ -229,7 +230,9 @@ defmodule ExStorageServiceS3.MultipartTest do
   describe "multipart upload: error cases" do
     test "create multipart upload on non-existent bucket returns 404" do
       {:ok, resp} =
-        Req.post("#{@base_url}/no-such-bucket-#{:rand.uniform(99999)}/file.bin?uploads", body: "")
+        TestHTTP.post("#{@base_url}/no-such-bucket-#{:rand.uniform(99999)}/file.bin?uploads",
+          body: ""
+        )
 
       assert resp.status == 404
       assert String.contains?(resp.body, "NoSuchBucket")
@@ -239,7 +242,7 @@ defmodule ExStorageServiceS3.MultipartTest do
       bucket = create_bucket(unique_bucket())
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}/file.bin?partNumber=1&uploadId=nonexistent",
+        TestHTTP.put("#{@base_url}/#{bucket}/file.bin?partNumber=1&uploadId=nonexistent",
           body: "data"
         )
 
@@ -260,7 +263,7 @@ defmodule ExStorageServiceS3.MultipartTest do
       """
 
       {:ok, resp} =
-        Req.post("#{@base_url}/#{bucket}/file.bin?uploadId=nonexistent",
+        TestHTTP.post("#{@base_url}/#{bucket}/file.bin?uploadId=nonexistent",
           body: complete_xml,
           headers: [{"content-type", "application/xml"}]
         )

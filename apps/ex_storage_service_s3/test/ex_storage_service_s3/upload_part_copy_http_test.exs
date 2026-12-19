@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.UploadPartCopyHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{AccessKey, Policy, User}
   alias ExStorageService.{Metadata, ObjectService}
   alias ExStorageService.Storage.{Multipart, Versioning}
@@ -54,7 +55,7 @@ defmodule ExStorageServiceS3.UploadPartCopyHTTPTest do
 
     assert response.status == 200
     assert response.body =~ "CopyPartResult"
-    assert Req.Response.get_header(response, "x-amz-copy-source-version-id") == [version]
+    assert TestHTTP.get_header(response, "x-amz-copy-source-version-id") == [version]
     assert {:ok, [%{etag: etag, size: 3}]} = Multipart.list_parts(bucket, upload)
     assert {:ok, prepared} = Multipart.prepare_complete_upload(bucket, upload, [{1, etag}])
     assert prepared.content_hash == Base.encode16(:crypto.hash(:sha256, "bcd"), case: :lower)
@@ -67,7 +68,7 @@ defmodule ExStorageServiceS3.UploadPartCopyHTTPTest do
   end
 
   defp signed(credentials, path, headers) do
-    Req.put!(@base <> path,
+    TestHTTP.put!(@base <> path,
       body: "",
       retry: false,
       headers: headers,

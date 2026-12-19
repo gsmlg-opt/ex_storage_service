@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.GatewayReadHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.CloudCache.Config
   alias ExStorageService.Metadata
   @base "http://localhost:#{Application.compile_env(:ex_storage_service, :s3_port, 9001)}"
@@ -101,15 +102,15 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
 
   test "cold ranges, warm cache and out-of-band replacement expose one current identity",
        context do
-    assert {:ok, range} = Req.get(context.url, headers: [{"range", "bytes=3-6"}])
+    assert {:ok, range} = TestHTTP.get(context.url, headers: [{"range", "bytes=3-6"}])
     assert range.status == 206
     assert range.body == "3456"
     assert range.headers["content-range"] == ["bytes 3-6/10"]
     assert range.headers["etag"] == ["\"first\""]
     assert range.headers["x-amz-meta-custom"] == ["initial"]
-    assert Req.Response.get_header(range, "x-amz-checksum-crc32") == []
+    assert TestHTTP.get_header(range, "x-amz-checksum-crc32") == []
     assert {:error, :not_found} = Metadata.get_object_meta(context.bucket, "object")
-    assert {:ok, %{body: "0123456789", status: 200}} = Req.get(context.url)
+    assert {:ok, %{body: "0123456789", status: 200}} = TestHTTP.get(context.url)
     requests = Agent.get(context.agent, & &1.requests)
     assert Enum.count(requests, &(elem(&1, 0) == "HEAD")) == 2
     assert Enum.count(requests, &(elem(&1, 0) == "GET")) == 1
@@ -126,14 +127,14 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
       }
     )
 
-    assert {:ok, current} = Req.get(context.url)
+    assert {:ok, current} = TestHTTP.get(context.url)
     assert current.status == 200
     assert current.body == "replacement"
     assert current.headers["etag"] == ["\"second\""]
     assert current.headers["content-length"] == ["11"]
     assert current.headers["x-amz-meta-custom"] == ["changed"]
     assert current.headers["cache-control"] == ["no-store"]
-    assert {:ok, head} = Req.head(context.url)
+    assert {:ok, head} = TestHTTP.head(context.url)
     assert head.status == 200
     assert head.headers["etag"] == ["\"second\""]
     assert head.headers["content-length"] == ["11"]
@@ -141,25 +142,25 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
 
   test "HEAD ranges select lengths without downloading the upstream body", context do
     for {range, length} <- [{"bytes=2-4", "3"}, {"bytes=-4", "4"}, {"bytes=7-", "3"}] do
-      response = Req.head!(context.url, retry: false, headers: [{"range", range}])
+      response = TestHTTP.head!(context.url, retry: false, headers: [{"range", range}])
       assert response.status == 200
       assert response.body == ""
-      assert Req.Response.get_header(response, "content-length") == [length]
-      assert Req.Response.get_header(response, "etag") == ["\"first\""]
+      assert TestHTTP.get_header(response, "content-length") == [length]
+      assert TestHTTP.get_header(response, "etag") == ["\"first\""]
     end
 
-    invalid = Req.head!(context.url, retry: false, headers: [{"range", "bytes=20-30"}])
+    invalid = TestHTTP.head!(context.url, retry: false, headers: [{"range", "bytes=20-30"}])
     assert invalid.status == 416
-    assert Req.Response.get_header(invalid, "content-range") == ["bytes */10"]
-    assert Req.Response.get_header(invalid, "x-amz-checksum-crc32") == []
+    assert TestHTTP.get_header(invalid, "content-range") == ["bytes */10"]
+    assert TestHTTP.get_header(invalid, "x-amz-checksum-crc32") == []
     assert Enum.all?(Agent.get(context.agent, & &1.requests), &(elem(&1, 0) == "HEAD"))
   end
 
   test "gateway cache and real upstream errors expose finite operational outcomes", context do
     :ok = ExStorageService.Metrics.setup()
     :ok = ExStorageService.Metrics.reset()
-    assert {:ok, %{status: 200, body: "0123456789"}} = Req.get(context.url)
-    assert {:ok, %{status: 200, body: "0123456789"}} = Req.get(context.url)
+    assert {:ok, %{status: 200, body: "0123456789"}} = TestHTTP.get(context.url)
+    assert {:ok, %{status: 200, body: "0123456789"}} = TestHTTP.get(context.url)
     output = ExStorageService.Metrics.format_metrics()
     assert output =~ ~s(gateway_cache_operations_total{operation="read",result="miss"} 1)
     assert output =~ ~s(gateway_cache_operations_total{operation="read",result="hit"} 1)
@@ -167,7 +168,7 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
 
     for status <- [403, 503] do
       Agent.update(context.agent, &%{&1 | status: status})
-      assert {:ok, %{status: ^status}} = Req.get(context.url, retry: false)
+      assert {:ok, %{status: ^status}} = TestHTTP.get(context.url, retry: false)
     end
 
     output = ExStorageService.Metrics.format_metrics()
@@ -179,7 +180,7 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
   end
 
   test "deleted, denied and unavailable upstream never serve a stale cache", context do
-    assert {:ok, %{status: 200}} = Req.get(context.url)
+    assert {:ok, %{status: 200}} = TestHTTP.get(context.url)
 
     for {upstream, expected, code} <- [
           {403, 403, "AccessDenied"},
@@ -188,10 +189,10 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
           {404, 404, "NoSuchKey"}
         ] do
       Agent.update(context.agent, &%{&1 | status: upstream})
-      assert {:ok, response} = Req.get(context.url, retry: false)
+      assert {:ok, response} = TestHTTP.get(context.url, retry: false)
       assert response.status == expected
       assert response.body =~ code
-      assert {:ok, head} = Req.head(context.url, retry: false)
+      assert {:ok, head} = TestHTTP.head(context.url, retry: false)
       assert head.status == expected
       assert head.body == ""
     end
@@ -210,13 +211,13 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
                "gateway-marker-#{System.unique_integer([:positive])}"
              )
 
-    assert {:ok, missing} = Req.get(context.url, retry: false)
+    assert {:ok, missing} = TestHTTP.get(context.url, retry: false)
     assert missing.status == 404
     assert missing.body =~ "<Code>NoSuchKey</Code>"
-    assert {:ok, %{status: 404, body: ""}} = Req.head(context.url, retry: false)
+    assert {:ok, %{status: 404, body: ""}} = TestHTTP.head(context.url, retry: false)
 
     Agent.update(context.agent, &%{&1 | status: 503})
-    assert {:ok, %{status: 503}} = Req.get(context.url, retry: false)
+    assert {:ok, %{status: 503}} = TestHTTP.get(context.url, retry: false)
 
     Agent.update(
       context.agent,
@@ -224,7 +225,7 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
     )
 
     assert {:ok, %{status: 200, body: "externally-recreated"}} =
-             Req.get(context.url, retry: false)
+             TestHTTP.get(context.url, retry: false)
   end
 
   test "truncated upstream download returns framed XML without stale object checksum or cache",
@@ -235,7 +236,7 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
 
     ExUnit.CaptureLog.capture_log(fn ->
       assert {:ok, response} =
-               Req.get(context.url, retry: false, decode_body: false, receive_timeout: 5_000)
+               TestHTTP.get(context.url, retry: false, decode_body: false, receive_timeout: 5_000)
 
       assert response.status == 503
       assert response.body =~ "<Code>ServiceUnavailable</Code>"
@@ -243,7 +244,7 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
       assert response.headers["content-length"] == [Integer.to_string(byte_size(response.body))]
 
       for name <- ["x-amz-checksum-crc32", "etag", "x-amz-meta-custom", "cache-control"] do
-        assert Req.Response.get_header(response, name) == [], "stale object header: #{name}"
+        assert TestHTTP.get_header(response, name) == [], "stale object header: #{name}"
       end
     end)
 
@@ -259,7 +260,7 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
     hash = :crypto.hash(:sha256, bytes)
     Agent.update(context.agent, &%{&1 | body: bytes, etag: "\"large\""})
     # First fill the cache, then read through an acknowledged HTTP stream.
-    assert {:ok, %{status: 200}} = Req.get(context.url)
+    assert {:ok, %{status: 200}} = TestHTTP.get(context.url)
     assert {:ok, response} = ExStorageService.HTTPClient.fetch(context.url)
     stream = HTTP.Response.stream_pid(response)
     assert is_pid(stream)
@@ -316,16 +317,16 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
              )
 
     assert result.metadata.size == 10
-    assert {:ok, %{body: "0123456789"}} = Req.get("#{@base}/#{destination}/copied")
+    assert {:ok, %{body: "0123456789"}} = TestHTTP.get("#{@base}/#{destination}/copied")
     assert {:error, :not_found} = Metadata.get_object_meta(context.bucket, "object")
 
     assert {:ok, %{status: 200}} =
-             Req.put("#{@base}/#{destination}/http-copy",
+             TestHTTP.put("#{@base}/#{destination}/http-copy",
                body: "",
                headers: [{"x-amz-copy-source", "/#{context.bucket}/object"}]
              )
 
-    assert {:ok, http_copy} = Req.get("#{@base}/#{destination}/http-copy")
+    assert {:ok, http_copy} = TestHTTP.get("#{@base}/#{destination}/http-copy")
     assert http_copy.status == 200
     assert http_copy.body == "0123456789"
     assert http_copy.headers["x-amz-meta-custom"] == ["initial"]
@@ -359,7 +360,7 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
       })
 
     response =
-      Req.put!("#{@base}/#{destination}/part?uploadId=#{upload}&partNumber=1",
+      TestHTTP.put!("#{@base}/#{destination}/part?uploadId=#{upload}&partNumber=1",
         body: "",
         retry: false,
         headers: [
@@ -371,7 +372,7 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
     checksum = Base.encode64(:crypto.hash(:sha256, "2345"))
     assert response.status == 200
     assert response.body =~ "<ChecksumSHA256>#{checksum}</ChecksumSHA256>"
-    assert Req.Response.get_header(response, "x-amz-checksum-sha256") == [checksum]
+    assert TestHTTP.get_header(response, "x-amz-checksum-sha256") == [checksum]
 
     assert {:ok, [%{size: 4, checksums: %{"sha256" => ^checksum}, etag: etag}]} =
              Multipart.list_parts(destination, upload)
@@ -383,13 +384,14 @@ defmodule ExStorageServiceS3.GatewayReadHTTPTest do
   end
 
   test "conditions and invalid cold ranges are evaluated against upstream identity", context do
-    assert {:ok, %{status: 304}} = Req.get(context.url, headers: [{"if-none-match", "\"first\""}])
+    assert {:ok, %{status: 304}} =
+             TestHTTP.get(context.url, headers: [{"if-none-match", "\"first\""}])
 
     assert {:ok, %{status: 304}} =
-             Req.get(context.url, headers: [{"if-none-match", "W/\"first\""}])
+             TestHTTP.get(context.url, headers: [{"if-none-match", "W/\"first\""}])
 
-    assert {:ok, %{status: 412}} = Req.get(context.url, headers: [{"if-match", "\"other\""}])
-    assert {:ok, range} = Req.get(context.url, headers: [{"range", "bytes=100-200"}])
+    assert {:ok, %{status: 412}} = TestHTTP.get(context.url, headers: [{"if-match", "\"other\""}])
+    assert {:ok, range} = TestHTTP.get(context.url, headers: [{"range", "bytes=100-200"}])
     assert range.status == 416
     assert range.headers["content-range"] == ["bytes */10"]
   end

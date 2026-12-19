@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.BucketLifecycleTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.{Metadata, ObjectService}
   alias ExStorageService.Storage.{Multipart, Versioning}
 
@@ -28,7 +29,7 @@ defmodule ExStorageServiceS3.BucketLifecycleTest do
 
     %{local: {:ok, {_, port}}} = Gaoxy.info(server, :http)
 
-    assert {:ok, response} = Req.delete("http://localhost:#{port}/#{bucket}", retry: false)
+    assert {:ok, response} = TestHTTP.delete("http://localhost:#{port}/#{bucket}", retry: false)
     assert response.status == 503
     assert response.body =~ "<Code>ServiceUnavailable</Code>"
     refute response.body =~ "metadata"

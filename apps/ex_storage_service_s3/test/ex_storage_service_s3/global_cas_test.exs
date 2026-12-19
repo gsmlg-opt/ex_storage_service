@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.GlobalCasTest do
   use ExUnit.Case, async: false
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.Storage.CAS
   alias ExStorageService.Storage.Engine
 
@@ -11,7 +12,7 @@ defmodule ExStorageServiceS3.GlobalCasTest do
   defp sha256_hex(data), do: Base.encode16(:crypto.hash(:sha256, data), case: :lower)
 
   defp create_bucket(bucket) do
-    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{bucket}", body: "")
     bucket
   end
 
@@ -21,14 +22,14 @@ defmodule ExStorageServiceS3.GlobalCasTest do
     data = "same-bytes-#{System.unique_integer()}"
     hash = sha256_hex(data)
 
-    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{b1}/one.txt", body: data)
-    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{b2}/two.txt", body: data)
+    {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{b1}/one.txt", body: data)
+    {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{b2}/two.txt", body: data)
 
     assert File.exists?(CAS.blob_path(hash))
     refute File.exists?(Engine.legacy_content_path(Engine.data_root(), b1, hash))
     refute File.exists?(Engine.legacy_content_path(Engine.data_root(), b2, hash))
 
-    {:ok, %{status: 200, body: body}} = Req.get("#{@base_url}/#{b2}/two.txt")
+    {:ok, %{status: 200, body: body}} = TestHTTP.get("#{@base_url}/#{b2}/two.txt")
     assert body == data
   end
 
@@ -38,10 +39,10 @@ defmodule ExStorageServiceS3.GlobalCasTest do
     data = "copy-me-#{System.unique_integer()}"
     hash = sha256_hex(data)
 
-    {:ok, %{status: 200}} = Req.put("#{@base_url}/#{src}/orig.txt", body: data)
+    {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{src}/orig.txt", body: data)
 
     {:ok, %{status: 200}} =
-      Req.put("#{@base_url}/#{dst}/copied.txt",
+      TestHTTP.put("#{@base_url}/#{dst}/copied.txt",
         headers: [{"x-amz-copy-source", "/#{src}/orig.txt"}],
         body: ""
       )
@@ -50,11 +51,11 @@ defmodule ExStorageServiceS3.GlobalCasTest do
     assert File.exists?(CAS.blob_path(hash))
     refute File.exists?(Engine.legacy_content_path(Engine.data_root(), dst, hash))
 
-    {:ok, %{status: 200, body: body}} = Req.get("#{@base_url}/#{dst}/copied.txt")
+    {:ok, %{status: 200, body: body}} = TestHTTP.get("#{@base_url}/#{dst}/copied.txt")
     assert body == data
 
     # source unaffected
-    {:ok, %{status: 200, body: src_body}} = Req.get("#{@base_url}/#{src}/orig.txt")
+    {:ok, %{status: 200, body: src_body}} = TestHTTP.get("#{@base_url}/#{src}/orig.txt")
     assert src_body == data
   end
 
@@ -82,7 +83,7 @@ defmodule ExStorageServiceS3.GlobalCasTest do
     })
 
     {:ok, %{status: 200}} =
-      Req.put("#{@base_url}/#{dst}/new.txt",
+      TestHTTP.put("#{@base_url}/#{dst}/new.txt",
         headers: [{"x-amz-copy-source", "/#{src}/old.txt"}],
         body: ""
       )
@@ -91,13 +92,13 @@ defmodule ExStorageServiceS3.GlobalCasTest do
     refute File.exists?(legacy)
 
     # both source and destination readable after promotion
-    {:ok, %{status: 200, body: b1}} = Req.get("#{@base_url}/#{src}/old.txt")
-    {:ok, %{status: 200, body: b2}} = Req.get("#{@base_url}/#{dst}/new.txt")
+    {:ok, %{status: 200, body: b1}} = TestHTTP.get("#{@base_url}/#{src}/old.txt")
+    {:ok, %{status: 200, body: b2}} = TestHTTP.get("#{@base_url}/#{dst}/new.txt")
     assert b1 == data and b2 == data
   end
 
   test "bucket named cas is rejected" do
-    {:ok, resp} = Req.put("#{@base_url}/cas", body: "")
+    {:ok, resp} = TestHTTP.put("#{@base_url}/cas", body: "")
     assert resp.status == 400
   end
 end

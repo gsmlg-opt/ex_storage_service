@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.ApiTest do
   use ExUnit.Case, async: false
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.CloudCache.Config, as: CloudCacheConfig
   alias ExStorageService.Metadata
 
@@ -42,25 +43,25 @@ defmodule ExStorageServiceS3.ApiTest do
   defp unique_bucket, do: "test-#{:erlang.unique_integer([:positive])}"
 
   defp create_bucket(bucket) do
-    {:ok, _} = Req.put("#{@base_url}/#{bucket}", body: "")
+    {:ok, _} = TestHTTP.put("#{@base_url}/#{bucket}", body: "")
     bucket
   end
 
   defp cleanup_bucket(bucket) do
     # Delete all objects first
-    case Req.get("#{@base_url}/#{bucket}?list-type=2") do
+    case TestHTTP.get("#{@base_url}/#{bucket}?list-type=2") do
       {:ok, %{status: 200, body: body}} ->
         # Extract keys from XML
         Regex.scan(~r/<Key>([^<]+)<\/Key>/, body)
         |> Enum.each(fn [_, key] ->
-          Req.delete("#{@base_url}/#{bucket}/#{key}")
+          TestHTTP.delete("#{@base_url}/#{bucket}/#{key}")
         end)
 
       _ ->
         :ok
     end
 
-    Req.delete("#{@base_url}/#{bucket}")
+    TestHTTP.delete("#{@base_url}/#{bucket}")
   end
 
   defp enable_cloud_cache(bucket, remote_bucket, opts \\ []) do
@@ -81,7 +82,7 @@ defmodule ExStorageServiceS3.ApiTest do
 
   describe "health check" do
     test "GET /health returns 200" do
-      {:ok, resp} = Req.get("#{@base_url}/health")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/health")
       assert resp.status == 200
       assert resp.body == %{"status" => "ok"}
     end
@@ -92,40 +93,40 @@ defmodule ExStorageServiceS3.ApiTest do
       bucket = unique_bucket()
 
       # CreateBucket returns the bucket location with an empty 200 response.
-      {:ok, resp} = Req.put("#{@base_url}/#{bucket}", body: "")
+      {:ok, resp} = TestHTTP.put("#{@base_url}/#{bucket}", body: "")
       assert resp.status == 200
-      assert Req.Response.get_header(resp, "location") == ["/#{bucket}"]
+      assert TestHTTP.get_header(resp, "location") == ["/#{bucket}"]
       assert resp.body == ""
 
       # Head bucket
-      {:ok, resp} = Req.head("#{@base_url}/#{bucket}")
+      {:ok, resp} = TestHTTP.head("#{@base_url}/#{bucket}")
       assert resp.status == 200
 
       # List buckets
-      {:ok, resp} = Req.get("#{@base_url}/")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/")
       assert resp.status == 200
       assert String.contains?(resp.body, bucket)
 
       # Delete bucket
-      {:ok, resp} = Req.delete("#{@base_url}/#{bucket}")
+      {:ok, resp} = TestHTTP.delete("#{@base_url}/#{bucket}")
       assert resp.status == 204
 
       # Head should now 404
-      {:ok, resp} = Req.head("#{@base_url}/#{bucket}")
+      {:ok, resp} = TestHTTP.head("#{@base_url}/#{bucket}")
       assert resp.status == 404
     end
 
     test "create duplicate bucket returns 409" do
       bucket = create_bucket(unique_bucket())
 
-      {:ok, resp} = Req.put("#{@base_url}/#{bucket}", body: "")
+      {:ok, resp} = TestHTTP.put("#{@base_url}/#{bucket}", body: "")
       assert resp.status == 409
 
       cleanup_bucket(bucket)
     end
 
     test "delete non-existent bucket returns 404" do
-      {:ok, resp} = Req.delete("#{@base_url}/nonexistent-bucket-#{:rand.uniform(99999)}")
+      {:ok, resp} = TestHTTP.delete("#{@base_url}/nonexistent-bucket-#{:rand.uniform(99999)}")
       assert resp.status == 404
     end
   end
@@ -136,7 +137,7 @@ defmodule ExStorageServiceS3.ApiTest do
       body = "Hello, S3!"
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}/hello.txt",
+        TestHTTP.put("#{@base_url}/#{bucket}/hello.txt",
           body: body,
           headers: [{"content-type", "text/plain"}]
         )
@@ -144,7 +145,7 @@ defmodule ExStorageServiceS3.ApiTest do
       assert resp.status == 200
       assert Map.has_key?(resp.headers, "etag")
 
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/hello.txt")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/hello.txt")
       assert resp.status == 200
       assert resp.body == body
 
@@ -154,12 +155,12 @@ defmodule ExStorageServiceS3.ApiTest do
     test "head object returns metadata" do
       bucket = create_bucket(unique_bucket())
 
-      Req.put("#{@base_url}/#{bucket}/meta.txt",
+      TestHTTP.put("#{@base_url}/#{bucket}/meta.txt",
         body: "test content",
         headers: [{"content-type", "text/plain"}]
       )
 
-      {:ok, resp} = Req.head("#{@base_url}/#{bucket}/meta.txt")
+      {:ok, resp} = TestHTTP.head("#{@base_url}/#{bucket}/meta.txt")
       assert resp.status == 200
       assert resp.headers["content-type"] == ["text/plain"]
       assert resp.headers["content-length"] == ["12"]
@@ -170,7 +171,7 @@ defmodule ExStorageServiceS3.ApiTest do
     test "get non-existent object returns 404" do
       bucket = create_bucket(unique_bucket())
 
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/nonexistent.txt")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/nonexistent.txt")
       assert resp.status == 404
       assert String.contains?(resp.body, "NoSuchKey")
 
@@ -179,7 +180,7 @@ defmodule ExStorageServiceS3.ApiTest do
 
     test "put object to non-existent bucket returns 404" do
       {:ok, resp} =
-        Req.put("#{@base_url}/no-such-bucket-#{:rand.uniform(99999)}/file.txt", body: "data")
+        TestHTTP.put("#{@base_url}/no-such-bucket-#{:rand.uniform(99999)}/file.txt", body: "data")
 
       assert resp.status == 404
       assert String.contains?(resp.body, "NoSuchBucket")
@@ -188,12 +189,12 @@ defmodule ExStorageServiceS3.ApiTest do
     test "delete object" do
       bucket = create_bucket(unique_bucket())
 
-      Req.put("#{@base_url}/#{bucket}/to-delete.txt", body: "delete me")
+      TestHTTP.put("#{@base_url}/#{bucket}/to-delete.txt", body: "delete me")
 
-      {:ok, resp} = Req.delete("#{@base_url}/#{bucket}/to-delete.txt")
+      {:ok, resp} = TestHTTP.delete("#{@base_url}/#{bucket}/to-delete.txt")
       assert resp.status == 204
 
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/to-delete.txt")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/to-delete.txt")
       assert resp.status == 404
 
       cleanup_bucket(bucket)
@@ -202,7 +203,7 @@ defmodule ExStorageServiceS3.ApiTest do
     test "delete non-existent object returns 204" do
       bucket = create_bucket(unique_bucket())
 
-      {:ok, resp} = Req.delete("#{@base_url}/#{bucket}/no-such-key.txt")
+      {:ok, resp} = TestHTTP.delete("#{@base_url}/#{bucket}/no-such-key.txt")
       assert resp.status == 204
 
       cleanup_bucket(bucket)
@@ -211,11 +212,11 @@ defmodule ExStorageServiceS3.ApiTest do
     test "list objects" do
       bucket = create_bucket(unique_bucket())
 
-      Req.put("#{@base_url}/#{bucket}/a.txt", body: "a")
-      Req.put("#{@base_url}/#{bucket}/b.txt", body: "b")
-      Req.put("#{@base_url}/#{bucket}/dir/c.txt", body: "c")
+      TestHTTP.put("#{@base_url}/#{bucket}/a.txt", body: "a")
+      TestHTTP.put("#{@base_url}/#{bucket}/b.txt", body: "b")
+      TestHTTP.put("#{@base_url}/#{bucket}/dir/c.txt", body: "c")
 
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}?list-type=2")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}?list-type=2")
       assert resp.status == 200
       assert String.contains?(resp.body, "a.txt")
       assert String.contains?(resp.body, "b.txt")
@@ -227,11 +228,11 @@ defmodule ExStorageServiceS3.ApiTest do
     test "list objects with prefix" do
       bucket = create_bucket(unique_bucket())
 
-      Req.put("#{@base_url}/#{bucket}/photos/1.jpg", body: "img1")
-      Req.put("#{@base_url}/#{bucket}/photos/2.jpg", body: "img2")
-      Req.put("#{@base_url}/#{bucket}/docs/readme.md", body: "readme")
+      TestHTTP.put("#{@base_url}/#{bucket}/photos/1.jpg", body: "img1")
+      TestHTTP.put("#{@base_url}/#{bucket}/photos/2.jpg", body: "img2")
+      TestHTTP.put("#{@base_url}/#{bucket}/docs/readme.md", body: "readme")
 
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}?list-type=2&prefix=photos/")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}?list-type=2&prefix=photos/")
       assert resp.status == 200
       assert String.contains?(resp.body, "photos/1.jpg")
       assert String.contains?(resp.body, "photos/2.jpg")
@@ -243,10 +244,10 @@ defmodule ExStorageServiceS3.ApiTest do
     test "list objects with delimiter" do
       bucket = create_bucket(unique_bucket())
 
-      Req.put("#{@base_url}/#{bucket}/a.txt", body: "a")
-      Req.put("#{@base_url}/#{bucket}/folder/b.txt", body: "b")
+      TestHTTP.put("#{@base_url}/#{bucket}/a.txt", body: "a")
+      TestHTTP.put("#{@base_url}/#{bucket}/folder/b.txt", body: "b")
 
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}?list-type=2&delimiter=/")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}?list-type=2&delimiter=/")
       assert resp.status == 200
       assert String.contains?(resp.body, "a.txt")
 
@@ -261,13 +262,13 @@ defmodule ExStorageServiceS3.ApiTest do
     test "copy object" do
       bucket = create_bucket(unique_bucket())
 
-      Req.put("#{@base_url}/#{bucket}/source.txt",
+      TestHTTP.put("#{@base_url}/#{bucket}/source.txt",
         body: "copy me",
         headers: [{"content-type", "text/plain"}]
       )
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}/dest.txt",
+        TestHTTP.put("#{@base_url}/#{bucket}/dest.txt",
           body: "",
           headers: [{"x-amz-copy-source", "/#{bucket}/source.txt"}]
         )
@@ -275,14 +276,14 @@ defmodule ExStorageServiceS3.ApiTest do
       assert resp.status == 200
       assert String.contains?(resp.body, "CopyObjectResult")
 
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/dest.txt")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/dest.txt")
       assert resp.status == 200
       assert resp.body == "copy me"
 
-      {:ok, resp} = Req.delete("#{@base_url}/#{bucket}/dest.txt")
+      {:ok, resp} = TestHTTP.delete("#{@base_url}/#{bucket}/dest.txt")
       assert resp.status == 204
 
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/source.txt")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/source.txt")
       assert resp.status == 200
       assert resp.body == "copy me"
 
@@ -311,13 +312,13 @@ defmodule ExStorageServiceS3.ApiTest do
       )
 
       {:ok, %{status: 200}} =
-        Req.put("#{@base_url}/#{bucket}/source.txt",
+        TestHTTP.put("#{@base_url}/#{bucket}/source.txt",
           body: body,
           headers: [{"content-type", "text/plain"}]
         )
 
       {:ok, copy_resp} =
-        Req.put("#{@base_url}/#{bucket}/dest.txt",
+        TestHTTP.put("#{@base_url}/#{bucket}/dest.txt",
           body: "",
           headers: [{"x-amz-copy-source", "/#{bucket}/source.txt"}]
         )
@@ -325,7 +326,7 @@ defmodule ExStorageServiceS3.ApiTest do
       assert copy_resp.status == 200
       assert String.contains?(copy_resp.body, "CopyObjectResult")
 
-      assert {:ok, %{status: 200, body: ^body}} = Req.get("#{@base_url}/#{bucket}/dest.txt")
+      assert {:ok, %{status: 200, body: ^body}} = TestHTTP.get("#{@base_url}/#{bucket}/dest.txt")
 
       CloudCacheConfig.delete_config(bucket)
       cleanup_bucket(bucket)
@@ -343,33 +344,33 @@ defmodule ExStorageServiceS3.ApiTest do
       """
 
       {:ok, %{status: 200}} =
-        Req.put("#{@base_url}/#{bucket}?versioning", body: versioning_xml)
+        TestHTTP.put("#{@base_url}/#{bucket}?versioning", body: versioning_xml)
 
-      {:ok, %{status: 200}} = Req.put("#{@base_url}/#{bucket}/#{key}", body: "local version")
-      {:ok, delete_resp} = Req.delete("#{@base_url}/#{bucket}/#{key}")
+      {:ok, %{status: 200}} = TestHTTP.put("#{@base_url}/#{bucket}/#{key}", body: "local version")
+      {:ok, delete_resp} = TestHTTP.delete("#{@base_url}/#{bucket}/#{key}")
       assert delete_resp.status == 204
-      assert Req.Response.get_header(delete_resp, "x-amz-delete-marker") == ["true"]
-      assert [marker_id] = Req.Response.get_header(delete_resp, "x-amz-version-id")
+      assert TestHTTP.get_header(delete_resp, "x-amz-delete-marker") == ["true"]
+      assert [marker_id] = TestHTTP.get_header(delete_resp, "x-amz-version-id")
 
       # A pre-existing hosted delete marker must remain authoritative when a bucket
       # is later configured as a gateway; new gateway version mutations are guarded.
       enable_cloud_cache(bucket, remote_bucket)
 
       {:ok, %{status: 200}} =
-        Req.put("#{@base_url}/#{remote_bucket}/#{key}", body: upstream_body)
+        TestHTTP.put("#{@base_url}/#{remote_bucket}/#{key}", body: upstream_body)
 
       assert {:ok, %{status: 200, body: ^upstream_body}} =
-               Req.get("#{@base_url}/#{remote_bucket}/#{key}")
+               TestHTTP.get("#{@base_url}/#{remote_bucket}/#{key}")
 
-      {:ok, get_resp} = Req.get("#{@base_url}/#{bucket}/#{key}")
+      {:ok, get_resp} = TestHTTP.get("#{@base_url}/#{bucket}/#{key}")
       assert get_resp.status == 404
-      assert Req.Response.get_header(get_resp, "x-amz-delete-marker") == ["true"]
-      assert Req.Response.get_header(get_resp, "x-amz-version-id") == [marker_id]
+      assert TestHTTP.get_header(get_resp, "x-amz-delete-marker") == ["true"]
+      assert TestHTTP.get_header(get_resp, "x-amz-version-id") == [marker_id]
 
-      {:ok, head_resp} = Req.head("#{@base_url}/#{bucket}/#{key}")
+      {:ok, head_resp} = TestHTTP.head("#{@base_url}/#{bucket}/#{key}")
       assert head_resp.status == 404
-      assert Req.Response.get_header(head_resp, "x-amz-delete-marker") == ["true"]
-      assert Req.Response.get_header(head_resp, "x-amz-version-id") == [marker_id]
+      assert TestHTTP.get_header(head_resp, "x-amz-delete-marker") == ["true"]
+      assert TestHTTP.get_header(head_resp, "x-amz-version-id") == [marker_id]
 
       CloudCacheConfig.delete_config(bucket)
       cleanup_bucket(bucket)
@@ -383,13 +384,13 @@ defmodule ExStorageServiceS3.ApiTest do
 
       enable_cloud_cache(dest_bucket, missing_remote_bucket)
 
-      Req.put("#{@base_url}/#{source_bucket}/source.txt",
+      TestHTTP.put("#{@base_url}/#{source_bucket}/source.txt",
         body: "copy me",
         headers: [{"content-type", "text/plain"}]
       )
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{dest_bucket}/dest.txt",
+        TestHTTP.put("#{@base_url}/#{dest_bucket}/dest.txt",
           body: "",
           headers: [{"x-amz-copy-source", "/#{source_bucket}/source.txt"}]
         )
@@ -397,7 +398,7 @@ defmodule ExStorageServiceS3.ApiTest do
       assert resp.status == 404
       assert String.contains?(resp.body, "NoSuchKey")
 
-      {:ok, resp} = Req.get("#{@base_url}/#{dest_bucket}/dest.txt")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{dest_bucket}/dest.txt")
       assert resp.status == 404
 
       CloudCacheConfig.delete_config(dest_bucket)
@@ -426,7 +427,7 @@ defmodule ExStorageServiceS3.ApiTest do
         })
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{dest_bucket}/ghost-copy.txt",
+        TestHTTP.put("#{@base_url}/#{dest_bucket}/ghost-copy.txt",
           body: "",
           headers: [{"x-amz-copy-source", "/#{source_bucket}/ghost.txt"}]
         )
@@ -434,7 +435,7 @@ defmodule ExStorageServiceS3.ApiTest do
       assert resp.status == 404
       assert String.contains?(resp.body, "NoSuchKey")
 
-      {:ok, resp} = Req.get("#{@base_url}/#{dest_bucket}/ghost-copy.txt")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{dest_bucket}/ghost-copy.txt")
       assert resp.status == 404
 
       CloudCacheConfig.delete_config(dest_bucket)
@@ -452,7 +453,7 @@ defmodule ExStorageServiceS3.ApiTest do
       malformed_body = "10;chunk-signature=abc\r\nshort\r\n"
 
       {:ok, resp} =
-        Req.put("#{@base_url}/#{bucket}/bad-chunked.txt",
+        TestHTTP.put("#{@base_url}/#{bucket}/bad-chunked.txt",
           body: malformed_body,
           headers: [
             {"content-encoding", "aws-chunked"},
@@ -482,7 +483,8 @@ defmodule ExStorageServiceS3.ApiTest do
           else: Application.delete_env(:ex_storage_service, :instance_config)
       end)
 
-      {:ok, response} = Req.put("#{@base_url}/#{bucket}/blocked.txt", body: "must not buffer")
+      {:ok, response} =
+        TestHTTP.put("#{@base_url}/#{bucket}/blocked.txt", body: "must not buffer")
 
       assert response.status == 503
       assert String.contains?(response.body, "ServiceUnavailable")
@@ -503,7 +505,7 @@ defmodule ExStorageServiceS3.ApiTest do
         "b\r\nhello world\r\n0\r\nx-amz-checksum-crc32: DUoRhQ==\r\n\r\n"
 
       {:ok, put_response} =
-        Req.put("#{@base_url}/#{bucket}/streamed-chunked.txt",
+        TestHTTP.put("#{@base_url}/#{bucket}/streamed-chunked.txt",
           body: encoded_body,
           headers: [
             {"content-encoding", "aws-chunked"},
@@ -516,7 +518,7 @@ defmodule ExStorageServiceS3.ApiTest do
       assert put_response.status == 200
 
       assert {:ok, %{status: 200, body: "hello world"}} =
-               Req.get("#{@base_url}/#{bucket}/streamed-chunked.txt")
+               TestHTTP.get("#{@base_url}/#{bucket}/streamed-chunked.txt")
 
       cleanup_bucket(bucket)
     end
@@ -524,8 +526,8 @@ defmodule ExStorageServiceS3.ApiTest do
     test "delete multiple objects" do
       bucket = create_bucket(unique_bucket())
 
-      Req.put("#{@base_url}/#{bucket}/del1.txt", body: "1")
-      Req.put("#{@base_url}/#{bucket}/del2.txt", body: "2")
+      TestHTTP.put("#{@base_url}/#{bucket}/del1.txt", body: "1")
+      TestHTTP.put("#{@base_url}/#{bucket}/del2.txt", body: "2")
 
       delete_xml = """
       <?xml version="1.0" encoding="UTF-8"?>
@@ -536,7 +538,7 @@ defmodule ExStorageServiceS3.ApiTest do
       """
 
       {:ok, resp} =
-        Req.post("#{@base_url}/#{bucket}?delete",
+        TestHTTP.post("#{@base_url}/#{bucket}?delete",
           body: delete_xml,
           headers: [
             {"content-type", "application/xml"},
@@ -547,7 +549,7 @@ defmodule ExStorageServiceS3.ApiTest do
       assert resp.status == 200
       assert String.contains?(resp.body, "Deleted")
 
-      {:ok, resp} = Req.get("#{@base_url}/#{bucket}/del1.txt")
+      {:ok, resp} = TestHTTP.get("#{@base_url}/#{bucket}/del1.txt")
       assert resp.status == 404
 
       cleanup_bucket(bucket)
@@ -556,9 +558,9 @@ defmodule ExStorageServiceS3.ApiTest do
     test "delete non-empty bucket returns 409" do
       bucket = create_bucket(unique_bucket())
 
-      Req.put("#{@base_url}/#{bucket}/file.txt", body: "data")
+      TestHTTP.put("#{@base_url}/#{bucket}/file.txt", body: "data")
 
-      {:ok, resp} = Req.delete("#{@base_url}/#{bucket}")
+      {:ok, resp} = TestHTTP.delete("#{@base_url}/#{bucket}")
       assert resp.status == 409
       assert String.contains?(resp.body, "BucketNotEmpty")
 
@@ -571,7 +573,7 @@ defmodule ExStorageServiceS3.ApiTest do
       bucket = create_bucket(unique_bucket())
 
       {:ok, _} =
-        Req.put("#{@base_url}/#{bucket}/meta-test.txt",
+        TestHTTP.put("#{@base_url}/#{bucket}/meta-test.txt",
           body: "content",
           headers: [
             {"content-type", "text/plain"},
@@ -580,7 +582,7 @@ defmodule ExStorageServiceS3.ApiTest do
           ]
         )
 
-      {:ok, resp} = Req.head("#{@base_url}/#{bucket}/meta-test.txt")
+      {:ok, resp} = TestHTTP.head("#{@base_url}/#{bucket}/meta-test.txt")
       assert resp.status == 200
       assert resp.headers["x-amz-meta-author"] == ["test-user"]
       assert resp.headers["x-amz-meta-project"] == ["example"]

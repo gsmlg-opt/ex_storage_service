@@ -1,6 +1,7 @@
 defmodule ExStorageServiceS3.CoherentLatestHTTPTest do
   use ExUnit.Case, async: false
 
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{AccessKey, Policy, User}
   alias ExStorageService.Metadata.{Keys, ObjectCommit}
   alias ExStorageService.{Metadata, ObjectService}
@@ -297,7 +298,7 @@ defmodule ExStorageServiceS3.CoherentLatestHTTPTest do
   end
 
   defp signed(credentials, method, url, headers \\ []) do
-    Req.request!(
+    TestHTTP.request!(
       method: method,
       url: url,
       body: "",

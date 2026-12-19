@@ -1,5 +1,6 @@
 defmodule ExStorageServiceS3.CorsLocationHTTPTest do
   use ExUnit.Case, async: false
+  alias ExStorageServiceS3.TestHTTP
   alias ExStorageService.IAM.{User, AccessKey, Policy}
   alias ExStorageService.{Metadata, ObjectService}
   @base "http://localhost:#{Application.compile_env(:ex_storage_service, :s3_port, 9001)}"
@@ -51,7 +52,12 @@ defmodule ExStorageServiceS3.CorsLocationHTTPTest do
     ]
 
     response =
-      Req.request!(method: :options, url: @base <> path <> "/key", headers: headers, retry: false)
+      TestHTTP.request!(
+        method: :options,
+        url: @base <> path <> "/key",
+        headers: headers,
+        retry: false
+      )
 
     assert response.status == 200
     assert response.headers["access-control-allow-origin"] == ["https://app.example.test"]
@@ -65,7 +71,7 @@ defmodule ExStorageServiceS3.CorsLocationHTTPTest do
     assert hd(response.headers["access-control-allow-headers"]) =~ "x-amz-meta-owner"
 
     missing =
-      Req.request!(
+      TestHTTP.request!(
         method: :options,
         url: @base <> "/missing-cors-bucket/key",
         headers: headers,
@@ -76,7 +82,7 @@ defmodule ExStorageServiceS3.CorsLocationHTTPTest do
     assert missing.body =~ "<Code>NoSuchBucket</Code>"
 
     malformed =
-      Req.request!(
+      TestHTTP.request!(
         method: :options,
         url: @base <> path <> "/key",
         headers:
@@ -93,7 +99,7 @@ defmodule ExStorageServiceS3.CorsLocationHTTPTest do
     refute Map.has_key?(malformed.headers, "access-control-allow-origin")
 
     no_method =
-      Req.request!(
+      TestHTTP.request!(
         method: :options,
         url: @base <> path <> "/key",
         headers: [{"origin", "https://app.example.test"}],
@@ -118,7 +124,7 @@ defmodule ExStorageServiceS3.CorsLocationHTTPTest do
           )
         ] do
       denied =
-        Req.request!(
+        TestHTTP.request!(
           method: :options,
           url: @base <> path <> "/key",
           headers: changed,
@@ -131,7 +137,7 @@ defmodule ExStorageServiceS3.CorsLocationHTTPTest do
     end
 
     origin = [{"origin", "https://app.example.test"}]
-    unauthorized = Req.get!(@base <> path <> "/key", headers: origin, retry: false)
+    unauthorized = TestHTTP.get!(@base <> path <> "/key", headers: origin, retry: false)
     assert unauthorized.status == 403
     assert unauthorized.headers["access-control-allow-origin"] == ["https://app.example.test"]
     response = signed(ctx, :get, path <> "/key", nil, origin)
@@ -145,7 +151,7 @@ defmodule ExStorageServiceS3.CorsLocationHTTPTest do
     assert signed(ctx, :delete, path <> "?cors").status == 204
     assert signed(ctx, :get, path <> "?cors").status == 404
 
-    assert Req.request!(
+    assert TestHTTP.request!(
              method: :options,
              url: @base <> path <> "/key",
              headers: headers,
@@ -204,7 +210,7 @@ defmodule ExStorageServiceS3.CorsLocationHTTPTest do
   end
 
   defp signed(ctx, method, path, body \\ nil, headers \\ []) do
-    Req.request!(
+    TestHTTP.request!(
       method: method,
       url: @base <> path,
       body: body,
