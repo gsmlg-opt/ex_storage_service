@@ -41,8 +41,8 @@ defmodule ExStorageServiceWeb.MixProject do
       {:phoenix_live_dashboard, "~> 0.9"},
       {:formata, "~> 0.4"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
-      {:duskmoon_bundler, "~> 10.1.16"},
-      {:duskmoon_phoenix, "2.6.1"}
+      {:duskmoon_bundler, "~> 10.1.17"},
+      {:duskmoon_phoenix, "2.7.1"}
     ]
   end
 

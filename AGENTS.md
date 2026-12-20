@@ -89,13 +89,13 @@ When executing complex tasks, the main Pi agent can emulate or spawn virtual sub
   and completed fixed-length upload finalization. HTTPS clients use ExSSL;
   retain certificate verification, custom CA, hostname/SNI and mTLS behavior
   through `ssl:` options. Do not select the removed client `tls_backend: :ssl`.
-  Bundler 10.1.16 retains the duskmoon-dev/duskmoon-bundler#17 repair without HTTP
+  Bundler 10.1.17 retains the duskmoon-dev/duskmoon-bundler#17 repair without HTTP
   overrides. Its published GNU native libraries require glibc 2.43; umbrella
   Docker builds/runtimes and native CI jobs use Ubuntu 26.04. Do not force
   native source builds to support an older GNU baseline. Gaoxy 0.16.8 admits
   the coordinated Abyss/Hell and client packages without HTTP overrides. Keep
   DuskMoon Phoenix's Hex and npm packages aligned with `@duskmoon-dev/core`
-  at 2.6.1.
+  at 2.7.1.
   Preserve the SDK's public `:request_timeout` code for request-deadline expiry
   and handle `HTTP.ResponseError` when consuming failed response bodies.
 - Keep functions short, single-purpose, and use pattern matching in function headers rather than deeply nested `if` or `case` blocks.
@@ -316,9 +316,11 @@ enforces decoded object size.
   Defaults must start the existing standalone instance and both listeners.
   `ESS_DATA_ROOT` remains the compatibility fallback for split roots.
   `ESS_RA_ROOT` is retained as a legacy embedding compatibility value but is
-  not used by Concord 3. Require Concord `~> 3.2.0` with matching VSR/ExTurso
-  packages. The umbrella lock selects 3.2.1. Its optional ExTurso Ecto migration
-  helper is outside ESS's runtime paths. The cohort retains owned normal multi-voter
+  not used by Concord 3. Require Concord `~> 3.3.0` with matching VSR/ExTurso
+  packages. The umbrella lock selects 3.3.0. Keep Mirror checkpointing disabled
+  pending ESS recovery and capacity validation. Back up both roots offline and
+  upgrade both peers together. Mirror appends WAL v2 frames even with checkpoints
+  disabled and retains command version 1. The cohort retains owned normal multi-voter
   write/apply and singleton-heartbeat transitions (Concord #105), plus normal
   multi-voter reads/barriers and late acknowledgements (Concord #112).
   Recovery, state-transfer and different-view paths retain exhaustive validation.

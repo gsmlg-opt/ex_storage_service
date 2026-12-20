@@ -338,7 +338,7 @@ verification enabled, retaining custom CA, hostname/SNI and client-certificate
 support through the existing `ssl:` options. Legacy `tls_backend: :ssl` is no
 longer supported by the upstream client.
 
-Bundler 10.1.16 retains the HTTP constraint repair tracked in
+Bundler 10.1.17 retains the HTTP constraint repair tracked in
 [DuskMoon Bundler #17](https://github.com/duskmoon-dev/duskmoon-bundler/issues/17).
 Its published GNU native libraries require glibc 2.43. GNU umbrella development
 and CI therefore require Ubuntu 26.04 or a compatible newer environment; Docker
@@ -347,11 +347,17 @@ native libraries without forcing source builds. Standalone CLI platform acceptan
 remains separate from the web toolchain's native requirements.
 
 The admin portal aligns the DuskMoon Phoenix Hex and npm packages with
-`@duskmoon-dev/core` at 2.6.1. The Buckets, Users and Policies grids support
+`@duskmoon-dev/core` at 2.7.1. The Buckets, Users and Policies grids support
 search, typed filters, sorting, column settings and selection across pages.
 Use **+** in the toolbar to create an entry. Row actions apply only to that
 row, even when several rows are selected. Files and Audit Log keep their
 server-side paging controls.
+
+The admin portal includes `duskmoon_icons` (Elixir implementation © 2022
+Jonathan Gao), `@duskmoon-dev/icons` and the original
+[Duskmoon UI icons](https://github.com/duskmoon-dev/design/tree/main/icons/ui)
+by Duskmoon design / OpenAI. The icon packages and artwork are licensed under
+[CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/).
 
 Storage requests set `decode_body: false` to preserve stored gzip/deflate object
 bytes and their Content-Encoding metadata. This uses the raw response support
@@ -556,12 +562,18 @@ journal and retained object bytes. The legacy CAS collectors and packer are
 disabled in mirror mode. The VSR bundle restore workflow supports standalone
 and three-voter restores.
 
-**Mirror capacity limit.** Concord 3.2.1 retains the full committed mirror
-journal in memory and on disk and replays it on restart. Even repeated
-overwrites of one key grow the journal and revision history. Indexed repair
-reads reduce background CPU work, but memory and disk use still depend on
-write history. Monitor both hosts and keep the WAL intact. See
-[ESS #37](https://github.com/gsmlg-opt/ex_storage_service/issues/37) and
+**Upgrading a mirror to Concord 3.3.0.** Stop writes, take a consistent offline
+backup of both hosts' metadata and blob roots, and upgrade both peers together.
+Mirror can read existing WAL v1 frames and writes new frames as v2 even with
+checkpointing disabled. The ESS command version remains 1. See the
+[Concord upgrade guide](https://github.com/gsmlg-dev/concord/blob/v3.3.0/docs/mirror-checkpoint.md).
+
+**Mirror capacity limit.** ESS leaves checkpointing disabled. Concord retains
+the full committed mirror journal in memory and on disk and replays it on
+restart. Even repeated overwrites of one key grow the journal and revision
+history. Indexed repair reads reduce background CPU work, but memory and disk
+use still depend on write history. Monitor both hosts and keep the WAL intact.
+See [ESS #37](https://github.com/gsmlg-opt/ex_storage_service/issues/37) and
 [Concord #129](https://github.com/gsmlg-dev/concord/issues/129) before
 planning a large migration on memory-constrained hosts.
 
@@ -810,10 +822,10 @@ with existing metadata, retain a complete backup of the old metadata state and p
 explicit export/restore boundary; starting the new binary creates or recovers
 only the VSR state under `ESS_METADATA_ROOT`.
 
-The core requires Concord `~> 3.2.0`. The lockfile selects matching Concord,
-Viewstamped Replication and ExTurso 3.2.1 packages. The patch adds an optional
-ExTurso Ecto migration helper. ESS uses the same Concord, VSR and native Turso
-runtime code as 3.2.0. The packages retain the 3.1.2 fixes for
+The core requires Concord `~> 3.3.0`. The lockfile selects matching Concord,
+Viewstamped Replication and ExTurso 3.3.0 packages. File-backed VSR now replays
+the WAL one frame at a time during recovery, preserving its existing WAL and
+checkpoint formats. The packages retain the 3.1.2 fixes for
 committed-prefix transition validation, primary-discovery read deadlines, native
 range pagination and new-backup checksum portability. Version 3.1.4 makes supported
 direct put/delete compatibility-view and observer updates incremental and bounds
@@ -954,6 +966,14 @@ The admin UI uses Duskmoon Bundler and DuskMoon:
 - The root npm workspace lockfile supplies the Docker and CI asset builds.
 - Assets live in `apps/ex_storage_service_web/assets/`.
 - Static output is written to `apps/ex_storage_service_web/priv/static/assets/`.
+
+<!-- TODO(upstream): duskmoon-dev/duskmoon-bundler#56
+     WORKAROUND(upstream): duskmoon-dev/duskmoon-bundler#56 -->
+When changing DuskMoon versions, regenerate both lockfiles with npm and check
+that `npm ci` and `mix do --app ex_storage_service_web npm.install --frozen`
+retain the `tailwindcss` peer imported by the admin stylesheet. This extra step
+can be removed when a released [installer fix](https://github.com/duskmoon-dev/duskmoon-bundler/issues/56)
+preserves required peers during upgrades.
 
 ### End-to-End Checks
 

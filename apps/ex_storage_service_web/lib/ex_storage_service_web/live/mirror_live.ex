@@ -123,7 +123,7 @@ defmodule ExStorageServiceWeb.MirrorLive do
 
             <dl class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <.reading label="Locally reported state">
-                <.dm_badge id="mirror-state" variant={state_variant(@local, @peer)} soft>
+                <.dm_badge id="mirror-state" variant={mirror_state_variant(@local, @peer)} soft>
                   {state_label(@local)}
                 </.dm_badge>
               </.reading>
@@ -255,15 +255,17 @@ defmodule ExStorageServiceWeb.MirrorLive do
   defp state_label(%{state: :recovering}), do: "Recovering"
   defp state_label(_), do: "Unknown"
 
-  defp state_variant(
+  defp mirror_state_variant(
          %{state: :mirrored, leader: leader},
          %{reachability: :reachable, status: %{state: :mirrored, leader: leader}}
        )
        when not is_nil(leader),
        do: "success"
 
-  defp state_variant(%{state: state}, _) when state in [:recovering, :degraded], do: "warning"
-  defp state_variant(_, _), do: "neutral"
+  defp mirror_state_variant(%{state: state}, _) when state in [:recovering, :degraded],
+    do: "warning"
+
+  defp mirror_state_variant(_, _), do: "neutral"
 
   defp owners_disagree?(%{leader: owner}, %{status: %{leader: peer_owner}})
        when not is_nil(owner) and not is_nil(peer_owner),

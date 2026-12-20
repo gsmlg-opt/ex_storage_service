@@ -10,18 +10,18 @@ import sys
 
 
 PACKAGES = ("concord", "viewstamped_replication", "ex_turso")
-VERIFIED_VERSION = "3.2.1"
+VERIFIED_VERSION = "3.3.0"
 # Hex inner/package checksums for the independently verified published cohort.
 VERIFIED_CHECKSUMS = {
     "concord": (
-        "3a7297cce7c0a4d0f1dde52c1e6378aea8d27dafe13bde6cf4a7973a6dfc21ec",
-        "b10fd38a6203c07369a92da4c021049b75bfb195b428c24005e62ac40657f455"),
+        "4159dbd19cd6dd3ff6ead92a80ec6f2271b22d58b58abb744531f93657c6fb05",
+        "dca96dd4d26ee1014702cfa78b5e874296499112ad787810a76bbf1665cf8d43"),
     "viewstamped_replication": (
-        "331ef88ab69e9e21229cae7602f87e2925b370cb164b254f46b0efa3ebafc83c",
-        "eb4329dfdb0e9db0fba20c26afea80d0252c2ae6b789592edb98b9c6120d6998"),
+        "9b2405be9359f07bf8e0bfcaa01377c65401c68f0b45e5be51cd6a62e9006672",
+        "20f19e5b4c21ad49310f5385b884a7a2f7afd239ff428cc9f1a3e0890fe122fb"),
     "ex_turso": (
-        "ab0e54c00ad8f2382336867029fdee9307951879b126f8ce83bb1f06fc921e13",
-        "5f40fe0acc85bd61df6bf714fa46c58ad66344c7096f167fec7354cbf4bfede8"),
+        "6164f1e0cc60362010deee09cc9453dc2c916837b199bb543a9a44c31da9d8f8",
+        "4433a1662422eca3e16912fb942c5617558cdc31b38ce324b6f18de8931a7282"),
 }
 VERIFIED_SOURCES = {
     "viewstamped_replication/lib/viewstamped_replication/replica.ex":
@@ -37,9 +37,9 @@ VERIFIED_SOURCES = {
     "viewstamped_replication/lib/viewstamped_replication/storage/memory.ex":
         "241e2d793ac385c8b3a92d5e88b59f9a05ee65f41bf2a62404fa8213813d850e",
     "viewstamped_replication/lib/viewstamped_replication/storage/file.ex":
-        "9a3c2a8bf45bd0220b930a4907f9e128cfc8e28b9dffd3bf04d3df5086aaae96",
+        "f8abb5c1e618672123406a06ae7dbd3e02853f8e2fbf5fb606f5814e56085602",
     "concord/lib/concord/state_machine/core.ex":
-        "b2e2f3a1683185e3366aa4aa61eb784eb0011bcfe0b44c86e7ae1c5a5acd934c",
+        "83555a1d10f9cef73743ae6d9cb97416f5886918189ecdcbe5420670cb0cf06f",
     "concord/lib/concord/engine/vsr/state_machine.ex":
         "6f83999ab0283639fd8f8265b0d89f67b8898d9678e17d9af650674a2c823f78",
     "concord/lib/concord/state_machine.ex":
