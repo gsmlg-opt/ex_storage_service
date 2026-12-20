@@ -222,7 +222,16 @@ defmodule ExStorageServiceS3.TestHTTP do
   end
 
   defp put_body(options, nil), do: options
-  defp put_body(options, body), do: Keyword.put(options, :body, body)
+
+  defp put_body(options, body) do
+    # A single large loopback write can stall behind the listener's receive
+    # window. Use http_fetch's bounded HTTP/1 writes and send each chunk promptly.
+    if options[:http_version] == :http1 and is_binary(body) and byte_size(body) > 16_384 do
+      Keyword.merge(options, body: body, write_idle_timeout: 60_000, socket_opts: [nodelay: true])
+    else
+      Keyword.put(options, :body, body)
+    end
+  end
 
   defp put_timeout(options, nil), do: options
   defp put_timeout(options, timeout), do: Keyword.put(options, :timeout, timeout)
