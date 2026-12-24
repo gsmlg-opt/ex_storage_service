@@ -178,19 +178,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
           <h1 class="text-2xl font-bold text-on-surface">{@bucket_name}</h1>
           <%= if @cloud_cache do %>
             <span class="badge badge-xs badge-primary gap-1">
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                class="w-3 h-3"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M18 10h-1.26A8 8 0 109 20h9a5 5 0 000-10z" />
-              </svg>
-              Cloud Cache
+              <.dm_icon name="ui:cloud" class="w-3 h-3" /> Cloud Cache
             </span>
           <% end %>
         </div>
@@ -227,7 +215,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
       >
         <div class="data-grid-toolbar">
           <nav aria-label="Current folder" class="flex min-w-0 flex-wrap items-center gap-1 font-mono">
-            <.dm_mdi name="folder-outline" class="size-4 shrink-0 text-on-surface-variant" />
+            <.dm_icon name="ui:folder" class="size-4 shrink-0 text-on-surface-variant" />
             <%= if @prefix == "" do %>
               <span aria-current="location" class="font-semibold">/</span>
             <% else %>
@@ -285,7 +273,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
                     class="flex w-full items-center gap-2 text-left text-primary hover:underline"
                     phx-click="navigate_up"
                   >
-                    <.dm_mdi name="arrow-up-left" class="size-4 shrink-0" /> Parent folder
+                    <.dm_icon name="ui:folder-up" class="size-4 shrink-0" /> Parent folder
                   </button>
                 </td>
               </tr>
@@ -297,7 +285,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
                     phx-click="navigate_folder"
                     phx-value-prefix={folder}
                   >
-                    <.dm_mdi name="folder" class="size-4 shrink-0 text-warning" />
+                    <.dm_icon name="ui:folder" variant="solid" class="size-4 shrink-0 text-warning" />
                     <span class="break-all">{display_folder_name(folder, @prefix)}</span>
                   </button>
                 </td>
@@ -313,8 +301,8 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
               <tr :for={obj <- @objects}>
                 <td>
                   <span class="flex items-center gap-2 font-mono">
-                    <.dm_mdi
-                      name="file-document-outline"
+                    <.dm_icon
+                      name="ui:file-text"
                       class="size-4 shrink-0 text-on-surface-variant"
                     />
                     <span class="break-all">{display_file_name(obj.key, @prefix)}</span>
@@ -344,7 +332,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
                       phx-value-key={obj.key}
                       phx-value-name={display_file_name(obj.key, @prefix)}
                     >
-                      <.dm_mdi name="trash-can-outline" class="size-3.5" />
+                      <.dm_icon name="ui:trash" class="size-3.5" />
                     </.dm_btn>
                   </div>
                 </td>
@@ -356,14 +344,14 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
         <%= cond do %>
           <% @cloud_error && @folders == [] && @objects == [] -> %>
             <div class="data-grid-state data-grid-state-error" role="status">
-              <.dm_mdi name="alert-circle-outline" />
+              <.dm_icon name="ui:error-circle" />
               <p>{@cloud_error}</p>
             </div>
           <% @cloud_error -> %>
             <p class="px-4 py-2 text-error" role="status">{@cloud_error}</p>
           <% @folders == [] && @objects == [] -> %>
             <div class="data-grid-state text-on-surface-variant">
-              <.dm_mdi name="folder-outline" />
+              <.dm_icon name="ui:folder" />
               <p>
                 <%= cond do %>
                   <% @continuation_token -> %>
@@ -393,7 +381,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
               aria-label="First page"
               title="First page"
             >
-              <.dm_mdi name="page-first" />
+              <.dm_icon name="ui:page-first" />
             </.dm_link>
             <.dm_link
               :if={@next_continuation_token}
@@ -405,7 +393,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
               aria-label="Next page"
               title="Next page"
             >
-              <.dm_mdi name="chevron-right" />
+              <.dm_icon name="ui:chevron-right" />
             </.dm_link>
             <button
               id="refresh-files"
@@ -415,7 +403,7 @@ defmodule ExStorageServiceWeb.BucketLive.Files do
               aria-label="Refresh files"
               title="Refresh files"
             >
-              <.dm_mdi name="refresh" />
+              <.dm_icon name="ui:refresh" />
             </button>
           </nav>
         </footer>

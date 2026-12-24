@@ -246,54 +246,43 @@ defmodule ExStorageServiceWeb.UserLive.Show do
                   <td>
                     <div class="flex items-center gap-1">
                       <%= if key.status == :active do %>
-                        <span class="tooltip">
+                        <.dm_tooltip
+                          :let={trigger_attrs}
+                          id={"deactivate-key-#{key.access_key_id}"}
+                          content="Deactivate"
+                        >
                           <button
                             phx-click="deactivate_key"
                             phx-value-key-id={key.access_key_id}
                             class="btn btn-ghost btn-circle btn-sm text-warning"
                             aria-label="Deactivate"
+                            {trigger_attrs}
                           >
-                            <svg
-                              xmlns="http://www.w3.org/2000/svg"
-                              class="w-4 h-4"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            >
-                              <circle cx="12" cy="12" r="10" />
-                              <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-                            </svg>
+                            <.dm_icon name="ui:disable" class="w-4 h-4" />
                           </button>
-                          <span class="tooltip-content">Deactivate</span>
-                        </span>
+                        </.dm_tooltip>
                       <% else %>
-                        <span class="tooltip">
+                        <.dm_tooltip
+                          :let={trigger_attrs}
+                          id={"activate-key-#{key.access_key_id}"}
+                          content="Activate"
+                        >
                           <button
                             phx-click="activate_key"
                             phx-value-key-id={key.access_key_id}
                             class="btn btn-ghost btn-circle btn-sm text-success"
                             aria-label="Activate"
+                            {trigger_attrs}
                           >
-                            <svg
-                              xmlns="http://www.w3.org/2000/svg"
-                              class="w-4 h-4"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            >
-                              <polygon points="5 3 19 12 5 21 5 3" />
-                            </svg>
+                            <.dm_icon name="ui:enable" class="w-4 h-4" />
                           </button>
-                          <span class="tooltip-content">Activate</span>
-                        </span>
+                        </.dm_tooltip>
                       <% end %>
-                      <span class="tooltip">
+                      <.dm_tooltip
+                        :let={trigger_attrs}
+                        id={"delete-key-#{key.access_key_id}"}
+                        content="Delete"
+                      >
                         <button
                           type="button"
                           class="btn btn-ghost btn-error btn-circle btn-sm"
@@ -301,23 +290,11 @@ defmodule ExStorageServiceWeb.UserLive.Show do
                           phx-value-action="delete_key"
                           phx-value-key-id={key.access_key_id}
                           aria-label="Delete"
+                          {trigger_attrs}
                         >
-                          <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            class="w-4 h-4"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          >
-                            <polyline points="3 6 5 6 21 6" />
-                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                          </svg>
+                          <.dm_icon name="ui:trash" class="w-4 h-4" />
                         </button>
-                        <span class="tooltip-content">Delete</span>
-                      </span>
+                      </.dm_tooltip>
                     </div>
                   </td>
                 </tr>
@@ -353,7 +330,11 @@ defmodule ExStorageServiceWeb.UserLive.Show do
                   </td>
                   <td class="text-sm text-on-surface-variant font-mono">{policy.id}</td>
                   <td>
-                    <span class="tooltip">
+                    <.dm_tooltip
+                      :let={trigger_attrs}
+                      id={"detach-policy-#{policy.id}"}
+                      content="Detach"
+                    >
                       <button
                         type="button"
                         class="btn btn-ghost btn-error btn-circle btn-sm"
@@ -361,24 +342,11 @@ defmodule ExStorageServiceWeb.UserLive.Show do
                         phx-value-action="detach_policy"
                         phx-value-policy-id={policy.id}
                         aria-label="Detach"
+                        {trigger_attrs}
                       >
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          class="w-4 h-4"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        >
-                          <circle cx="12" cy="12" r="10" />
-                          <line x1="15" y1="9" x2="9" y2="15" />
-                          <line x1="9" y1="9" x2="15" y2="15" />
-                        </svg>
+                        <.dm_icon name="ui:link-off" class="w-4 h-4" />
                       </button>
-                      <span class="tooltip-content">Detach</span>
-                    </span>
+                    </.dm_tooltip>
                   </td>
                 </tr>
               <% end %>

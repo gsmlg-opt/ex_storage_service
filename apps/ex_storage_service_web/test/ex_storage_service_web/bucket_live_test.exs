@@ -75,6 +75,12 @@ defmodule ExStorageServiceWeb.BucketLiveTest do
     assert has_element?(other_view, "button[phx-value-key=object]")
 
     view |> element("button[phx-value-key=object]") |> render_click()
+
+    assert has_element?(
+             view,
+             "#confirm-modal-overlay [aria-label=Close] svg[data-icon='ui:close']"
+           )
+
     html = view |> element("#confirm-modal-overlay button", "Delete") |> render_click()
     assert html =~ "Deleted"
     refute has_element?(view, "button[phx-value-key=object]")
@@ -168,11 +174,14 @@ defmodule ExStorageServiceWeb.BucketLiveTest do
              "#files-grid .data-grid-pagination #next-file-page[aria-label='Next page']"
            )
 
-    assert has_element?(view, "#files-grid #refresh-files[aria-label='Refresh files'] svg")
+    assert has_element?(
+             view,
+             "#files-grid #refresh-files[aria-label='Refresh files'] svg[data-icon='ui:refresh']"
+           )
 
     assert has_element?(
              view,
-             "#files-grid .data-grid-row-actions button[aria-label='Delete a-001'] svg"
+             "#files-grid .data-grid-row-actions button[aria-label='Delete a-001'] svg[data-icon='ui:trash'][aria-hidden=true]"
            )
 
     assert has_element?(view, "#files-grid time[datetime][title]")
@@ -198,6 +207,8 @@ defmodule ExStorageServiceWeb.BucketLiveTest do
     view |> element("button[phx-value-prefix='z-folder/']") |> render_click()
     assert_patch(view, "/buckets/#{bucket}/files?prefix=z-folder%2F")
     assert has_element?(view, "button[phx-value-key='z-folder/child']")
+    assert has_element?(view, "button[phx-click=navigate_up] svg[data-icon='ui:folder-up']")
+    refute has_element?(view, "[data-icon-missing], [data-icon-provider^='legacy-']")
     refute has_element?(view, "#first-file-page")
 
     view |> element("button[phx-click=navigate_up]") |> render_click()

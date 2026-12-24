@@ -113,6 +113,23 @@ defmodule ExStorageServiceWeb.SessionControllerTest do
     end
   end
 
+  test "the app bar and dashboard render decorative DuskMoon icons", %{conn: conn} do
+    conn =
+      conn
+      |> post("/login", %{"username" => @admin_user, "password" => @admin_password})
+      |> recycle()
+
+    {:ok, view, _html} = live(conn, "/dashboard")
+
+    assert has_element?(view, ".ess-appbar svg[data-icon='ui:database'][aria-hidden='true']")
+
+    for icon <- ~w(bucket package hard-drive) do
+      assert has_element?(view, "main svg[data-icon='ui:#{icon}'][aria-hidden='true']")
+    end
+
+    refute has_element?(view, "[data-icon-missing], [data-icon-provider^='legacy-']")
+  end
+
   describe "DELETE /logout" do
     test "clears session and redirects to /login", %{conn: conn} do
       # Log in first

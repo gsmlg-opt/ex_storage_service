@@ -84,7 +84,7 @@ defmodule ExStorageServiceWeb.DashboardLive do
           <div class="card-body p-5">
             <div class="flex items-center gap-4">
               <div class="flex h-12 w-12 items-center justify-center rounded-lg bg-primary text-primary-content">
-                <.dm_mdi name="bucket-outline" class="h-6 w-6" />
+                <.dm_icon name="ui:bucket" class="h-6 w-6" />
               </div>
               <div>
                 <p class="text-sm text-on-surface-variant">Total Buckets</p>
@@ -98,7 +98,7 @@ defmodule ExStorageServiceWeb.DashboardLive do
           <div class="card-body p-5">
             <div class="flex items-center gap-4">
               <div class="flex h-12 w-12 items-center justify-center rounded-lg bg-secondary text-secondary-content">
-                <.dm_mdi name="cube-outline" class="h-6 w-6" />
+                <.dm_icon name="ui:package" class="h-6 w-6" />
               </div>
               <div>
                 <p class="text-sm text-on-surface-variant">Total Objects</p>
@@ -112,7 +112,7 @@ defmodule ExStorageServiceWeb.DashboardLive do
           <div class="card-body p-5">
             <div class="flex items-center gap-4">
               <div class="flex h-12 w-12 items-center justify-center rounded-lg bg-tertiary text-tertiary-content">
-                <.dm_mdi name="harddisk" class="h-6 w-6" />
+                <.dm_icon name="ui:hard-drive" class="h-6 w-6" />
               </div>
               <div>
                 <p class="text-sm text-on-surface-variant">Disk Usage</p>

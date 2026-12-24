@@ -92,7 +92,7 @@ defmodule ExStorageServiceWeb.AuditLive.Index do
         </div>
 
         <div :if={@events == []} class="data-grid-state text-on-surface-variant">
-          <.dm_mdi name="clipboard-text-outline" />
+          <.dm_icon name="ui:logs" />
           <p>No audit events recorded.</p>
         </div>
 
@@ -112,7 +112,7 @@ defmodule ExStorageServiceWeb.AuditLive.Index do
               aria-label="Previous page"
               title="Previous page"
             >
-              <.dm_mdi name="chevron-left" />
+              <.dm_icon name="ui:chevron-left" />
             </.dm_link>
             <button
               :if={@has_more}
@@ -122,7 +122,7 @@ defmodule ExStorageServiceWeb.AuditLive.Index do
               aria-label="Load more events"
               title="Load more events"
             >
-              <.dm_mdi name="chevron-down" />
+              <.dm_icon name="ui:chevron-down" />
             </button>
           </nav>
         </footer>

@@ -12,6 +12,33 @@ defmodule ExStorageServiceWeb.IAMGridTest do
     %{conn: conn}
   end
 
+  test "user detail icon buttons stay outside hidden tooltip surfaces", %{conn: conn} do
+    user = create_user()
+    assert {:ok, %{access_key_id: key_id}} = AccessKey.create_access_key(user.id)
+    on_exit(fn -> AccessKey.delete_key(key_id) end)
+    assert {:ok, policy} = Policy.create_policy(unique_name(), Policy.read_only_statements())
+    on_exit(fn -> Policy.delete_policy(policy.id) end)
+    assert :ok = Policy.attach_policy(user.id, policy.id)
+    on_exit(fn -> Policy.detach_policy(user.id, policy.id) end)
+
+    {:ok, view, _} = live(conn, "/users/#{user.id}")
+    refute has_element?(view, ".tooltip button")
+
+    for {action, icon} <- [{"Deactivate", "disable"}, {"Delete", "trash"}, {"Detach", "link-off"}] do
+      assert has_element?(
+               view,
+               "button[aria-label='#{action}'][interestfor] svg[data-icon='ui:#{icon}']"
+             )
+    end
+
+    view |> element("button[aria-label=Deactivate]") |> render_click()
+
+    assert has_element?(
+             view,
+             "button[aria-label=Activate][interestfor] svg[data-icon='ui:enable']"
+           )
+  end
+
   test "users expose only list fields and republish rows after refresh and creation", %{
     conn: conn
   } do
