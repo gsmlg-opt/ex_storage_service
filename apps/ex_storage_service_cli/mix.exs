@@ -7,7 +7,7 @@ end
 defmodule ExStorageServiceCli.MixProject do
   use Mix.Project
 
-  @version "0.10.9"
+  @version "0.10.10"
   [major, minor, _patch] = String.split(@version, ".", parts: 3)
   @sdk_requirement "~> #{major}.#{minor}"
   @source_url "https://github.com/gsmlg-opt/ex_storage_service"
