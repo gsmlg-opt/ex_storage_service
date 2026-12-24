@@ -72,4 +72,43 @@ defmodule ExStorageServiceCluster.ApplicationTest do
 
     assert options[:ip] == {127, 0, 0, 1}
   end
+
+  # ESS #37 / gaoxy#32. A cold rejoin hashes local CAS files before issuing
+  # private HEAD requests. Replay the receiving peer's cgroup v2 observation.
+  test "private listener admission credits clean inactive cache during mirror rejoin" do
+    [_, {Gaoxy.HTTP, opts}] = Application.children(@base_opts)
+    window = opts[:http_limits].max_read_chunk
+
+    assert admission(window, 0, 0) == :ok
+    assert admission(window, 44_974_080, 0) == {:error, :system_memory_pressure}
+    assert admission(window, 0, 44_974_080) == {:error, :system_memory_pressure}
+  end
+
+  defp admission(window, dirty, writeback) do
+    alias Gaoxy.ResourceBudget.{Safety, SystemMemory}
+
+    limit = 768 * 1_024 * 1_024
+
+    detection =
+      SystemMemory.select(2 * limit, [limit], %{controller_locations: [{:v2, "/leaf", "/leaf"}]})
+
+    files = %{
+      "/proc/meminfo" => "MemAvailable: 1048576 kB\n",
+      "/leaf/memory.max" => Integer.to_string(limit),
+      "/leaf/memory.high" => "max",
+      "/leaf/memory.current" => "797827072",
+      "/leaf/memory.stat" => """
+      file 356573184
+      inactive_file 44974080
+      file_dirty #{dirty}
+      file_writeback #{writeback}
+      """
+    }
+
+    {:ok, sample} =
+      Safety.detect(detection, platform: {:unix, :linux}, read_file: &Map.fetch(files, &1))
+
+    usage = %{retained_bytes: 0, temporary_bytes: window, pending_processes: 0}
+    Safety.check(usage, Map.put(sample, :retained_baseline, 0), limit, sample.sampled_at, %{})
+  end
 end

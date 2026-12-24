@@ -92,7 +92,7 @@ When executing complex tasks, the main Pi agent can emulate or spawn virtual sub
   Bundler 10.1.17 retains the duskmoon-dev/duskmoon-bundler#17 repair without HTTP
   overrides. Its published GNU native libraries require glibc 2.43; umbrella
   Docker builds/runtimes and native CI jobs use Ubuntu 26.04. Do not force
-  native source builds to support an older GNU baseline. Gaoxy 0.16.8 admits
+  native source builds to support an older GNU baseline. Gaoxy 0.16.9 admits
   the coordinated Abyss/Hell and client packages without HTTP overrides. Keep
   DuskMoon Phoenix's Hex and npm packages aligned with `@duskmoon-dev/core`
   at 2.7.1.

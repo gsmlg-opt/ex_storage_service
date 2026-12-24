@@ -307,7 +307,7 @@ Runtime services:
 | Admin portal | 4900 | Phoenix + LiveView + Gaoxy | Web dashboard and management |
 | Internal cluster transport | 9100 | Gaoxy + HMAC + optional TLS | Private data-plane between cluster data nodes (never expose publicly) |
 
-The umbrella locks all listeners to `gaoxy_http` 0.16.8. Phoenix uses
+The umbrella locks all listeners to `gaoxy_http` 0.16.9. Phoenix uses
 `Gaoxy.PhoenixAdapter` and `gaoxy_websock_adapter` for LiveView upgrades.
 Phoenix and S3 retain HTTP/1 and cleartext HTTP/2 prior-knowledge support;
 the private cluster transport uses HTTP/1.
@@ -327,7 +327,7 @@ validate headers before
 forwarding bytes with acknowledged backpressure.
 Webhook retries remain controlled by the notification worker.
 
-The core, SDK and CLI packages require `http_fetch ~> 1.0.1`. Gaoxy 0.16.8's
+The core, SDK and CLI packages require `http_fetch ~> 1.0.1`. Gaoxy 0.16.9's
 published requirements admit the coordinated 1.0.1 client and engine packages,
 including Abyss and Hell.
 The SDK retains `:request_timeout` for request-deadline expiry. Buffered core
@@ -575,6 +575,12 @@ backup of both hosts' metadata and blob roots, and upgrade both peers together.
 Mirror can read existing WAL v1 frames and writes new frames as v2 even with
 checkpointing disabled. The ESS command version remains 1. See the
 [Concord upgrade guide](https://github.com/gsmlg-dev/concord/blob/v3.3.0/docs/mirror-checkpoint.md).
+
+**Mirror rejoin on Linux.** Verifying local blobs can fill the cgroup v2 file
+cache while the peer needs to answer signed blob HEAD requests.
+[Gaoxy 0.16.9](https://github.com/gsmlg-dev/gaoxy/issues/32) counts clean
+inactive file pages as reclaimable against the local hard limit. Dirty pages,
+writeback, ancestor limits and `memory.high` still constrain admission.
 
 **Mirror capacity limit.** ESS leaves checkpointing disabled. Concord retains
 the full committed mirror journal in memory and on disk and replays it on
