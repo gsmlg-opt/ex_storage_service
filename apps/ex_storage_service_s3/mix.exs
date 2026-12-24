@@ -38,9 +38,9 @@ defmodule ExStorageServiceS3.MixProject do
   defp deps do
     [
       ex_storage_service_dep(),
-      {:gaoxy_http, "~> 0.16.1"},
-      {:plug, "~> 1.16"},
-      {:http_fetch, "~> 1.0.1", only: :test}
+      {:gaoxy_http, "~> 0.16"},
+      {:plug, "~> 1.21"},
+      {:http_fetch, "~> 1.0", only: :test}
     ] ++ sdk_test_dep()
   end
 
@@ -55,7 +55,7 @@ defmodule ExStorageServiceS3.MixProject do
     if in_umbrella?() do
       {:ex_storage_service, in_umbrella: true}
     else
-      {:ex_storage_service, "~> 0.6"}
+      {:ex_storage_service, "~> 0.10"}
     end
   end
 

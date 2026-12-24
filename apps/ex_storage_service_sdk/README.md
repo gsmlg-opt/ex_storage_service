@@ -16,13 +16,13 @@ on the AWS SDK.
 ```elixir
 def deps do
   [
-    {:ex_storage_service_sdk, "~> 0.7.2"}
+    {:ex_storage_service_sdk, "~> 0.10"}
   ]
 end
 ```
 
 Requires Elixir 1.18+ and OTP 27+. HTTP goes through
-[`http_fetch`](https://hex.pm/packages/http_fetch) `~> 1.0.1`.
+[`http_fetch`](https://hex.pm/packages/http_fetch) `~> 1.0`.
 
 ## Usage
 

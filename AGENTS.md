@@ -73,6 +73,7 @@ When executing complex tasks, the main Pi agent can emulate or spawn virtual sub
 
 ### Coding Standards & Elixir Conventions
 - Follow official Elixir style guidelines. Use `mix format` to enforce formatting.
+- Declare Hex dependency ranges as `~> X.Y` and keep resolved versions in `mix.lock`.
 - Module naming conventions:
   - Core app: `ExStorageService.*`
   - S3 app: `ExStorageServiceS3.*` (strictly do NOT use `ExStorageService.S3.*`)
@@ -81,7 +82,7 @@ When executing complex tasks, the main Pi agent can emulate or spawn virtual sub
 - All outbound clients use `http_fetch`, including cluster transport and
   cross-cluster replication. Keep upload/download streams bounded, preserve
   explicit Content-Length, and disable redirects on signed requests. Require
-  `http_fetch ~> 1.0.1` and set `decode_body: false` on storage requests
+  `http_fetch ~> 1.0` and set `decode_body: false` on storage requests
   to preserve Content-Encoding object bytes. Do not buffer blobs, rewrite
   headers, or re-compress objects to replace bounded raw-byte transfers.
   Core, SDK and CLI use the coordinated HTTP 1.0.1 client/engine family for
@@ -89,13 +90,18 @@ When executing complex tasks, the main Pi agent can emulate or spawn virtual sub
   and completed fixed-length upload finalization. HTTPS clients use ExSSL;
   retain certificate verification, custom CA, hostname/SNI and mTLS behavior
   through `ssl:` options. Do not select the removed client `tls_backend: :ssl`.
-  Bundler 10.1.17 retains the duskmoon-dev/duskmoon-bundler#17 repair without HTTP
-  overrides. Its published GNU native libraries require glibc 2.43; umbrella
+  Bundler 10.1.18 supports Plug `~> 1.21` (duskmoon-dev/duskmoon-bundler#59)
+  and retains the #17 HTTP repair without overrides. Its published GNU native
+  libraries require glibc 2.43; umbrella
   Docker builds/runtimes and native CI jobs use Ubuntu 26.04. Do not force
   native source builds to support an older GNU baseline. Gaoxy 0.16.9 admits
   the coordinated Abyss/Hell and client packages without HTTP overrides. Keep
   DuskMoon Phoenix's Hex and npm packages aligned with `@duskmoon-dev/core`
-  at 2.7.1.
+  and `@duskmoon-dev/icons` at 2.8.0. Use only original DuskMoon icons
+  through `dm_icon` in HEEx and `DmIcon` in React. Request missing icons in
+  `duskmoon-dev/design` instead of adding third-party icons.
+  MDEx 0.16 requires an explicit parser dependency. Keep `mdex_native ~> 0.5`
+  in the web app for the release image's native Markdown check.
   Preserve the SDK's public `:request_timeout` code for request-deadline expiry
   and handle `HTTP.ResponseError` when consuming failed response bodies.
 - Keep functions short, single-purpose, and use pattern matching in function headers rather than deeply nested `if` or `case` blocks.
@@ -111,7 +117,7 @@ The codebase is structured as an umbrella project with six apps:
 
 The Phoenix web endpoint uses `Gaoxy.PhoenixAdapter` from `gaoxy_http` with
 `gaoxy_websock_adapter` selected as the `:websock_adapter` dependency for
-LiveView upgrades. All listeners require `gaoxy_http ~> 0.16.1`, which
+LiveView upgrades. All listeners use `gaoxy_http ~> 0.16`, locked to 0.16.9, which
 preserves HEAD representation lengths and supports `request_timeout: :infinity`
 for progressing storage transfers. Retain finite header/read/write inactivity
 limits, bounded Plug windows, and aggregate byte budgets (S3/Web 256 MiB,
@@ -316,7 +322,7 @@ enforces decoded object size.
   Defaults must start the existing standalone instance and both listeners.
   `ESS_DATA_ROOT` remains the compatibility fallback for split roots.
   `ESS_RA_ROOT` is retained as a legacy embedding compatibility value but is
-  not used by Concord 3. Require Concord `~> 3.3.0` with matching VSR/ExTurso
+  not used by Concord 3. Require Concord `~> 3.3` with matching VSR/ExTurso
   packages. The umbrella lock selects 3.3.0. Keep Mirror checkpointing disabled
   pending ESS recovery and capacity validation. Back up both roots offline and
   upgrade both peers together. Mirror appends WAL v2 frames even with checkpoints

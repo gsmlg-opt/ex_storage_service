@@ -11,7 +11,7 @@ Add the versioned core package without the S3 or admin applications:
 ```elixir
 def deps do
   [
-    {:ex_storage_service, "~> 0.6"}
+    {:ex_storage_service, "~> 0.10"}
   ]
 end
 ```

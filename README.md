@@ -327,7 +327,7 @@ validate headers before
 forwarding bytes with acknowledged backpressure.
 Webhook retries remain controlled by the notification worker.
 
-The core, SDK and CLI packages require `http_fetch ~> 1.0.1`. Gaoxy 0.16.9's
+The core, SDK and CLI packages require `http_fetch ~> 1.0`. Gaoxy 0.16.9's
 published requirements admit the coordinated 1.0.1 client and engine packages,
 including Abyss and Hell.
 The SDK retains `:request_timeout` for request-deadline expiry. Buffered core
@@ -338,7 +338,8 @@ verification enabled, retaining custom CA, hostname/SNI and client-certificate
 support through the existing `ssl:` options. Legacy `tls_backend: :ssl` is no
 longer supported by the upstream client.
 
-Bundler 10.1.17 retains the HTTP constraint repair tracked in
+Bundler 10.1.18 supports [Plug 1.21](https://github.com/duskmoon-dev/duskmoon-bundler/issues/59)
+and retains the HTTP constraint repair tracked in
 [DuskMoon Bundler #17](https://github.com/duskmoon-dev/duskmoon-bundler/issues/17).
 Its published GNU native libraries require glibc 2.43. GNU umbrella development
 and CI therefore require Ubuntu 26.04 or a compatible newer environment; Docker
@@ -347,7 +348,10 @@ native libraries without forcing source builds. Standalone CLI platform acceptan
 remains separate from the web toolchain's native requirements.
 
 The admin portal aligns the DuskMoon Phoenix Hex and npm packages with
-`@duskmoon-dev/core` at 2.7.1. The Buckets, Users and Policies grids support
+`@duskmoon-dev/core` and `@duskmoon-dev/icons` at 2.8.0. LiveView and React
+use the same [DuskMoon UI icons](https://github.com/duskmoon-dev/design/tree/main/icons/ui)
+by Duskmoon design / OpenAI, licensed under [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/).
+The Buckets, Users and Policies grids support
 search, typed filters, sorting, column settings and selection across pages.
 Use **+** in the toolbar to create an entry. Row actions apply only to that
 row, even when several rows are selected. Files and Audit Log keep their
@@ -518,7 +522,8 @@ destinations retain the cluster mode restrictions.
 
 A pair may mix Linux amd64 and arm64 hosts. For x86 NAS models without AVX
 or FMA, including the Synology DS720+, use the multi-architecture image from
-v0.10.1 or later. Its builder selects MDEx's portable x86 binary with
+v0.10.1 or later. The web app uses MDEx 0.16 with the `mdex_native` 0.5
+parser. The image builder selects its portable x86 binary with
 `MDEX_NATIVE_USE_LEGACY_ARTIFACTS=true`. Operators can pull the same version tag
 on both hosts.
 
@@ -836,7 +841,7 @@ with existing metadata, retain a complete backup of the old metadata state and p
 explicit export/restore boundary; starting the new binary creates or recovers
 only the VSR state under `ESS_METADATA_ROOT`.
 
-The core requires Concord `~> 3.3.0`. The lockfile selects matching Concord,
+The core requires Concord `~> 3.3`. The lockfile selects matching Concord,
 Viewstamped Replication and ExTurso 3.3.0 packages. File-backed VSR now replays
 the WAL one frame at a time during recovery, preserving its existing WAL and
 checkpoint formats. The packages retain the 3.1.2 fixes for

@@ -40,6 +40,8 @@ config :ex_storage_service_web, ExStorageServiceWeb.Endpoint,
 
 config :ex_storage_service, :s3_region, "us-east-1"
 
+config :mdex, parser: MDExNative
+
 # Always expose download bodies as streams; callers decide whether to buffer them.
 # http_fetch 1.0.0-rc.11+ derives its Content-Encoding decode cap as 10 x the
 # streaming threshold, which a threshold of 0 would turn into a 0-byte cap (every

@@ -3,6 +3,11 @@ defmodule ExStorageServiceWeb.ApplicationTest do
 
   alias ExStorageServiceWeb.Application
 
+  test "the web application includes the native Markdown parser used by release images" do
+    assert MDEx.to_html!("# ESS release smoke") == "<h1>ESS release smoke</h1>"
+    assert Elixir.Application.fetch_env!(:mdex, :parser) == MDExNative
+  end
+
   test "includes the endpoint by default" do
     assert Application.children(enabled: true) == [ExStorageServiceWeb.Endpoint]
   end

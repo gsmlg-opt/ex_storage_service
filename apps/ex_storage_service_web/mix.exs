@@ -32,17 +32,20 @@ defmodule ExStorageServiceWeb.MixProject do
     [
       {:ex_storage_service, in_umbrella: true},
       {:ex_storage_service_s3, in_umbrella: true},
-      {:gaoxy_http, "~> 0.16.1"},
-      {:websock_adapter, "~> 0.16.1", hex: :gaoxy_websock_adapter, override: true},
+      {:gaoxy_http, "~> 0.16"},
+      {:websock_adapter, "~> 0.16", hex: :gaoxy_websock_adapter, override: true},
       {:phoenix, "~> 1.8"},
-      {:phoenix_live_view, "~> 1.0"},
+      {:phoenix_live_view, "~> 1.2"},
       {:phoenix_html, "~> 4.4"},
-      {:lazy_html, ">= 0.1.14"},
+      {:lazy_html, "~> 0.1"},
       {:phoenix_live_dashboard, "~> 0.9"},
       {:formata, "~> 0.4"},
-      {:phoenix_live_reload, "~> 1.2", only: :dev},
-      {:duskmoon_bundler, "~> 10.1.17"},
-      {:duskmoon_phoenix, "2.7.1"}
+      {:phoenix_live_reload, "~> 1.7", only: :dev},
+      # MDEx 0.16 requires applications to supply the parser used in release images.
+      {:mdex, "~> 0.16"},
+      {:mdex_native, "~> 0.5"},
+      {:duskmoon_bundler, "~> 10.1"},
+      {:duskmoon_phoenix, "~> 2.8"}
     ]
   end
 

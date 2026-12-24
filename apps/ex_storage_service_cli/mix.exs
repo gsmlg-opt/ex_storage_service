@@ -8,6 +8,8 @@ defmodule ExStorageServiceCli.MixProject do
   use Mix.Project
 
   @version "0.10.9"
+  [major, minor, _patch] = String.split(@version, ".", parts: 3)
+  @sdk_requirement "~> #{major}.#{minor}"
   @source_url "https://github.com/gsmlg-opt/ex_storage_service"
 
   def project do
@@ -47,7 +49,7 @@ defmodule ExStorageServiceCli.MixProject do
   defp deps do
     [
       sdk_dep(),
-      {:http_fetch, "~> 1.0.1"},
+      {:http_fetch, "~> 1.0"},
       {:formata, "~> 0.4"},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false}
     ]
@@ -62,10 +64,10 @@ defmodule ExStorageServiceCli.MixProject do
       nil ->
         if in_umbrella?(),
           do: {:ex_storage_service_sdk, in_umbrella: true},
-          else: {:ex_storage_service_sdk, "~> " <> @version}
+          else: {:ex_storage_service_sdk, @sdk_requirement}
 
       "hex" ->
-        {:ex_storage_service_sdk, "~> " <> @version}
+        {:ex_storage_service_sdk, @sdk_requirement}
 
       path ->
         {:ex_storage_service_sdk, path: path}
