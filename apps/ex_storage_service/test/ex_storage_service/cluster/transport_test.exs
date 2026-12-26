@@ -6,12 +6,15 @@ defmodule ExStorageService.Cluster.TransportTest do
   test "transport exposes only content-addressed blob operations" do
     assert Transport.behaviour_info(:callbacks) |> MapSet.new() ==
              MapSet.new(
+               compose_blob: 5,
                delete_blob: 4,
                health: 3,
                head_blob: 4,
                open_blob: 5,
                put_blob: 5
              )
+
+    assert Transport.behaviour_info(:optional_callbacks) == [compose_blob: 5]
   end
 
   test "blob descriptors retain immutable content identity and durability intent" do
