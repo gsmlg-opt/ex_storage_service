@@ -1349,6 +1349,31 @@ defmodule ExStorageService.Metadata.ObjectCommitTest do
     assert TestBackend.transactions(backend) == []
   end
 
+  test "completion that can stream an unversioned reply is fenced against versioning changes" do
+    {:ok, engine} = TestBackend.start_link()
+
+    opts =
+      commit_opts(engine, "complete", "v1") ++
+        [bucket_versioning: true, expected_versioning_state: :disabled]
+
+    for state <- [:enabled, :suspended] do
+      :ok = TestBackend.put("bucket_versioning:bucket", state, opts)
+
+      assert {:error, :multipart_completion_conflict} =
+               ObjectCommit.put("bucket", "key", metadata("complete"), opts)
+
+      assert TestBackend.transactions(engine) == []
+    end
+
+    :ok = TestBackend.delete("bucket_versioning:bucket", opts)
+
+    assert {:ok, %{versioning_state: :disabled, version_id: "null"}} =
+             ObjectCommit.put("bucket", "key", metadata("complete"), opts)
+
+    assert [spec] = TestBackend.transactions(engine)
+    assert {:mod_revision, "bucket_versioning:bucket", :==, 0} in spec.compare
+  end
+
   defp put(backend, operation_id, version_id) do
     ObjectCommit.put(
       "bucket",

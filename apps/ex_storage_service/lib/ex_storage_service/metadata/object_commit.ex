@@ -477,6 +477,7 @@ defmodule ExStorageService.Metadata.ObjectCommit do
 
     with {:ok, bucket_guard} <- BucketLifecycle.guard(backend, bucket, opts),
          {:ok, policy} <- version_policy(backend, bucket, candidate_version_id, kind, opts),
+         :ok <- check_versioning_state(policy, opts[:expected_versioning_state]),
          version_id = policy.version_id,
          version_key = Keys.object_version(bucket, key, version_id),
          {:ok, previous_version} <- backend.get(version_key, read_opts(opts)),
@@ -1332,6 +1333,12 @@ defmodule ExStorageService.Metadata.ObjectCommit do
     do: {:ok, :suspended}
 
   defp versioning_state(_record), do: {:error, :invalid_versioning_state}
+
+  # A slow unversioned multipart request may already be sending S3 progress
+  # before publication. The policy's revision compare fences this decision.
+  defp check_versioning_state(_policy, nil), do: :ok
+  defp check_versioning_state(%{state: state}, state), do: :ok
+  defp check_versioning_state(_policy, _expected), do: {:error, :multipart_completion_conflict}
 
   defp check_head_revision(_head, nil), do: :ok
   defp check_head_revision(%{mod_revision: revision}, revision), do: :ok

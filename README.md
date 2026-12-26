@@ -544,6 +544,15 @@ hash and size and durably committing the bytes. A peer without the recipe or
 usable parts can still receive the verified object by bounded streaming PUT.
 Allow disk space for both parts and the assembled object on each host.
 
+Slow, unconditional mirror completions on unversioned buckets without
+negotiated checksums use S3's `CompleteMultipartUpload` progress format.
+After 15 seconds ESS sends HTTP 200 and periodic whitespace while the commit
+finishes. Read the entire XML response. Only `CompleteMultipartUploadResult`
+confirms success. An `Error` document can arrive after HTTP 200. Check the
+object and outstanding upload after any disconnect or ambiguous result.
+Requests with conditional headers, checksums or versioning retain a single
+final response with their status and result headers.
+
 A pair may mix Linux amd64 and arm64 hosts. For x86 NAS models without AVX
 or FMA, including the Synology DS720+, use the multi-architecture image from
 v0.10.1 or later. The web app uses MDEx 0.16 with the `mdex_native` 0.5

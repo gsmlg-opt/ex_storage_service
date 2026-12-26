@@ -7,7 +7,7 @@ defmodule ExStorageServiceS3.MultipartHandlers do
 
   alias ExStorageServiceS3.Handlers.Shared
   alias ExStorageServiceS3.XML
-  alias ExStorageServiceS3.MultipartChecksums
+  alias ExStorageServiceS3.{MultipartChecksums, MultipartResponse}
   alias ExStorageServiceS3.Handlers.ControlXML
   alias ExStorageService.Metadata
   alias ExStorageService.ObjectService
@@ -329,63 +329,22 @@ defmodule ExStorageServiceS3.MultipartHandlers do
     upload_id = Map.get(conn.query_params, "uploadId")
 
     case bound_upload(bucket, key, upload_id, true) do
-      {:ok, _upload} ->
+      {:ok, upload} ->
         case Shared.read_full_body(conn, @max_xml_body, verify_wire_checksums: false) do
           {:ok, body, conn} ->
             case parse_complete_multipart_xml(body) do
               {:ok, parts, declarations} ->
-                case Multipart.prepare_complete_upload(bucket, upload_id, parts) do
-                  {:ok, prepared} ->
-                    complete_prepared_upload(
-                      conn,
-                      bucket,
-                      key,
-                      upload_id,
-                      prepared,
-                      declarations,
-                      request_id
-                    )
-
-                  {:error, {:etag_mismatch, pn, _expected, _actual}} ->
-                    error_response(
-                      conn,
-                      "InvalidPart",
-                      "Part #{pn} has an invalid ETag.",
-                      "/#{bucket}/#{key}",
-                      request_id
-                    )
-
-                  {:error, {:missing_part, pn, _reason}} ->
-                    error_response(
-                      conn,
-                      "InvalidPart",
-                      "Part #{pn} was not uploaded.",
-                      "/#{bucket}/#{key}",
-                      request_id
-                    )
-
-                  {:error, {:entity_too_small, pn, size, min}} ->
-                    error_response(
-                      conn,
-                      "EntityTooSmall",
-                      "Part #{pn} is #{size} bytes; all parts except the last must be " <>
-                        "at least #{min} bytes.",
-                      "/#{bucket}/#{key}",
-                      request_id
-                    )
-
-                  {:error, :not_found} ->
-                    error_response(
-                      conn,
-                      "NoSuchUpload",
-                      "The specified multipart upload does not exist.",
-                      "/#{bucket}/#{key}",
-                      request_id
-                    )
-
-                  {:error, reason} ->
-                    storage_error_response(conn, reason, "/#{bucket}/#{key}", request_id)
-                end
+                MultipartResponse.run(conn, upload, request_id, fn expected_versioning ->
+                  complete_upload(
+                    conn,
+                    bucket,
+                    key,
+                    upload_id,
+                    parts,
+                    declarations,
+                    expected_versioning
+                  )
+                end)
 
               {:error, _reason} ->
                 error_response(
@@ -514,7 +473,51 @@ defmodule ExStorageServiceS3.MultipartHandlers do
 
   # Private helpers
 
-  defp complete_prepared_upload(conn, bucket, key, upload_id, prepared, declarations, request_id) do
+  defp complete_upload(conn, bucket, key, upload_id, parts, declarations, expected_versioning) do
+    case Multipart.prepare_complete_upload(bucket, upload_id, parts) do
+      {:ok, prepared} ->
+        complete_prepared_upload(
+          conn,
+          bucket,
+          key,
+          upload_id,
+          prepared,
+          declarations,
+          expected_versioning
+        )
+
+      {:error, {:etag_mismatch, pn, _expected, _actual}} ->
+        {:error, "InvalidPart", "Part #{pn} has an invalid ETag."}
+
+      {:error, {:missing_part, pn, _reason}} ->
+        {:error, "InvalidPart", "Part #{pn} was not uploaded."}
+
+      {:error, {:entity_too_small, pn, size, min}} ->
+        {:error, "EntityTooSmall",
+         "Part #{pn} is #{size} bytes; all parts except the last must be at least #{min} bytes."}
+
+      {:error, :not_found} ->
+        {:error, "NoSuchUpload", "The specified multipart upload does not exist."}
+
+      {:error, reason} ->
+        completion_error(reason)
+    end
+  end
+
+  defp completion_error(reason) do
+    {code, message} = Shared.storage_error(reason)
+    {:error, code, message}
+  end
+
+  defp complete_prepared_upload(
+         conn,
+         bucket,
+         key,
+         upload_id,
+         prepared,
+         declarations,
+         expected_versioning
+       ) do
     result =
       with :ok <- MultipartChecksums.validate_parts(prepared, declarations),
            {:ok, checksums} <- MultipartChecksums.complete(conn, prepared) do
@@ -537,7 +540,15 @@ defmodule ExStorageServiceS3.MultipartHandlers do
                   checksums: checksums
                 })
 
-              commit_complete_blob(conn, bucket, key, prepared, ready, attributes)
+              commit_complete_blob(
+                conn,
+                bucket,
+                key,
+                prepared,
+                ready,
+                attributes,
+                expected_versioning
+              )
           end
 
         with {:ok, %{version_id: _version} = publication} <- committed,
@@ -565,11 +576,8 @@ defmodule ExStorageServiceS3.MultipartHandlers do
             end
           end)
 
-        conn
-        |> Shared.put_write_version_header(publication)
-        |> MultipartChecksums.response_headers(checksums)
-        |> maybe_put_checksum_type(get_in(prepared.upload, [:attributes, :checksum_type]))
-        |> xml_response(200, body, request_id)
+        {:ok, publication, checksums, get_in(prepared.upload, [:attributes, :checksum_type]),
+         body}
 
       {:error, reason} ->
         if definitive_completion_failure?(reason) and
@@ -577,7 +585,7 @@ defmodule ExStorageServiceS3.MultipartHandlers do
           _ = Multipart.release_completion(bucket, upload_id, prepared)
         end
 
-        storage_error_response(conn, reason, conn.request_path, request_id)
+        completion_error(reason)
     end
   end
 
@@ -617,7 +625,7 @@ defmodule ExStorageServiceS3.MultipartHandlers do
     end
   end
 
-  defp commit_complete_blob(conn, bucket, key, prepared, ready, attributes) do
+  defp commit_complete_blob(conn, bucket, key, prepared, ready, attributes, expected_versioning) do
     ObjectService.commit_existing_blob(
       bucket,
       key,
@@ -629,6 +637,7 @@ defmodule ExStorageServiceS3.MultipartHandlers do
         if_match: List.first(get_req_header(conn, "if-match")),
         if_none_match: List.first(get_req_header(conn, "if-none-match")),
         bucket_generation: Map.get(prepared.upload, :bucket_generation),
+        expected_versioning_state: expected_versioning,
         multipart_completion: prepared.multipart_completion
       ]
     )

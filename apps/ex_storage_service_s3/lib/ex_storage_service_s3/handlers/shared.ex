@@ -93,31 +93,24 @@ defmodule ExStorageServiceS3.Handlers.Shared do
   end
 
   def storage_error_response(conn, reason, resource, request_id) do
+    {code, message} = storage_error(reason)
+    error_response(conn, code, message, resource, request_id)
+  end
+
+  def storage_error(reason) do
     if availability_error?(reason) do
-      error_response(
-        conn,
-        "ServiceUnavailable",
-        "The storage service is temporarily unavailable.",
-        resource,
-        request_id
-      )
+      {"ServiceUnavailable", "The storage service is temporarily unavailable."}
     else
       case integrity_error(reason) do
         {code, message} ->
-          error_response(conn, code, message, resource, request_id)
+          {code, message}
 
         nil ->
           Logger.error(fn ->
             "S3 storage operation failed: #{inspect(storage_error_shape(reason, 0))}"
           end)
 
-          error_response(
-            conn,
-            "InternalError",
-            "An internal storage error occurred.",
-            resource,
-            request_id
-          )
+          {"InternalError", "An internal storage error occurred."}
       end
     end
   end

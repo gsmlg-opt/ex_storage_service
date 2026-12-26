@@ -260,6 +260,9 @@ enforces decoded object size.
   and blob identities. Verify source parts, final size and SHA-256 and require
   the usual durable acknowledgement. Private HTTP 102 progress is never an
   acknowledgement. Retain bounded whole-object PUT fallback with a fresh ID.
+  On a slow unversioned, unconditional completion without checksums, S3
+  whitespace can precede the final XML. Fence the versioning state at commit,
+  retain late Error documents and never treat HTTP 200 alone as success.
   Mirror members may opt into the admin portal with `ESS_WEB_ENABLED=true`.
   Use matching admin credentials and session secrets. Route admin and S3
   mutations to the same designated survivor during a partition.
