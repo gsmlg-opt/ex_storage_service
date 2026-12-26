@@ -4,7 +4,7 @@ defmodule ExStorageService.Umbrella.MixProject do
   def project do
     [
       apps_path: "apps",
-      version: "0.10.10",
+      version: "0.10.11",
       elixir: ">= 1.18.0",
       start_permanent: Mix.env() == :prod,
       listeners: [Phoenix.CodeReloader],
