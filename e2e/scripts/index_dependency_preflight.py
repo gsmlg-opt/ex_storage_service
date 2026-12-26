@@ -10,18 +10,18 @@ import sys
 
 
 PACKAGES = ("concord", "viewstamped_replication", "ex_turso")
-VERIFIED_VERSION = "3.3.0"
+VERIFIED_VERSION = "3.3.1"
 # Hex inner/package checksums for the independently verified published cohort.
 VERIFIED_CHECKSUMS = {
     "concord": (
-        "4159dbd19cd6dd3ff6ead92a80ec6f2271b22d58b58abb744531f93657c6fb05",
-        "dca96dd4d26ee1014702cfa78b5e874296499112ad787810a76bbf1665cf8d43"),
+        "941d8d8f0501fea076fe27850a8e0845af529e4b9338310131fecb5cf019456b",
+        "a5d5bf110f21be88902786216364a84d11c92c3e9e9cc369a36163dc7abe90cc"),
     "viewstamped_replication": (
-        "9b2405be9359f07bf8e0bfcaa01377c65401c68f0b45e5be51cd6a62e9006672",
-        "20f19e5b4c21ad49310f5385b884a7a2f7afd239ff428cc9f1a3e0890fe122fb"),
+        "08a507d4295117d90165313fe7d9b6e963d8aeeec1ab7d269eae00ed1b3a6f24",
+        "dbb6eee41bd05e7f0c954e2c713facaa79cbfa63f30f64592822405e6da887eb"),
     "ex_turso": (
-        "6164f1e0cc60362010deee09cc9453dc2c916837b199bb543a9a44c31da9d8f8",
-        "4433a1662422eca3e16912fb942c5617558cdc31b38ce324b6f18de8931a7282"),
+        "3daecbd6a5d90984d0f034c7633fb2054d416c01163f8a7b114e9c7037da3ed5",
+        "da86181d9db1a0c024a34791204927208c5343a27cd81db530458ee4e4fd96bf"),
 }
 VERIFIED_SOURCES = {
     "viewstamped_replication/lib/viewstamped_replication/replica.ex":
@@ -39,7 +39,7 @@ VERIFIED_SOURCES = {
     "viewstamped_replication/lib/viewstamped_replication/storage/file.ex":
         "f8abb5c1e618672123406a06ae7dbd3e02853f8e2fbf5fb606f5814e56085602",
     "concord/lib/concord/state_machine/core.ex":
-        "83555a1d10f9cef73743ae6d9cb97416f5886918189ecdcbe5420670cb0cf06f",
+        "0e13b4833d07dff6fc83165256abe7d3e08f5412b868f5d3f6131c6863fd4ad5",
     "concord/lib/concord/engine/vsr/state_machine.ex":
         "6f83999ab0283639fd8f8265b0d89f67b8898d9678e17d9af650674a2c823f78",
     "concord/lib/concord/state_machine.ex":

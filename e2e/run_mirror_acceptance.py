@@ -432,6 +432,14 @@ def exercise(pair):
     require(get(b, plain, "multipart") == composed, "b could not finish multipart after loss of a")
     pair.event("degraded_writes", survivor="b")
 
+    if pair.env.get("ESS_MIRROR_CHECKPOINT_ENABLED") == "true":
+        # Force the returning peer behind the retained suffix. Its recovery
+        # must now transfer the snapshot and verify the missing CAS bytes.
+        committed = pair.journal_index("b")
+        require(pair.control_ok("b", "checkpoint", str(committed)),
+                "survivor did not checkpoint the acknowledged degraded writes")
+        pair.event("checkpoint_published", node="b", minimum_base=committed)
+
     # An older disk can restart while the only up-to-date disk is still offline.
     pair.stop("b", crash=True)
     pair.start("a")
@@ -506,6 +514,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=int, default=90, help="seconds per startup/repair check")
     parser.add_argument("--release-bin", type=Path, help="use this packaged bin/ess executable")
+    parser.add_argument("--checkpoints", action="store_true",
+                        help="enable mirror checkpoints and force a stale-peer snapshot transfer")
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
@@ -514,6 +524,8 @@ def main():
         parser.error("--release-bin must refer to an executable bin/ess")
     root = Path(tempfile.mkdtemp(prefix="ess-mirror-e2e-"))
     pair = MirrorPair(root, args.timeout, release_bin)
+    if args.checkpoints:
+        pair.env["ESS_MIRROR_CHECKPOINT_ENABLED"] = "true"
     pair.event("disposable_roots", path=str(root),
                startup="release" if release_bin else "mix")
 

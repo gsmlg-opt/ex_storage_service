@@ -575,11 +575,13 @@ journal and retained object bytes. The legacy CAS collectors and packer are
 disabled in mirror mode. The VSR bundle restore workflow supports standalone
 and three-voter restores.
 
-**Upgrading a mirror to Concord 3.3.0.** Stop writes, take a consistent offline
+**Upgrading a mirror to Concord 3.3.1.** Stop writes, take a consistent offline
 backup of both hosts' metadata and blob roots, and upgrade both peers together.
 Mirror can read existing WAL v1 frames and writes new frames as v2 even with
-checkpointing disabled. The ESS command version remains 1. See the
-[Concord upgrade guide](https://github.com/gsmlg-dev/concord/blob/v3.3.0/docs/mirror-checkpoint.md).
+checkpointing disabled. Keep the original identities, command version 1 and
+bootstrap off on restart. First verify rejoin and object reads with checkpoints
+disabled on both hosts. Version 3.3.1 removes a full-store scan from ordinary
+metadata writes ([Concord #131](https://github.com/gsmlg-dev/concord/issues/131)).
 
 **Mirror rejoin on Linux.** Verifying local blobs can fill the cgroup v2 file
 cache while the peer needs to answer signed blob HEAD requests.
@@ -587,14 +589,27 @@ cache while the peer needs to answer signed blob HEAD requests.
 inactive file pages as reclaimable against the local hard limit. Dirty pages,
 writeback, ancestor limits and `memory.high` still constrain admission.
 
-**Mirror capacity limit.** ESS leaves checkpointing disabled. Concord retains
-the full committed mirror journal in memory and on disk and replays it on
-restart. Even repeated overwrites of one key grow the journal and revision
-history. Indexed repair reads reduce background CPU work, but memory and disk
-use still depend on write history. Monitor both hosts and keep the WAL intact.
-See [ESS #37](https://github.com/gsmlg-opt/ex_storage_service/issues/37) and
-[Concord #129](https://github.com/gsmlg-dev/concord/issues/129) before
-planning a large migration on memory-constrained hosts.
+**Optional mirror checkpoints.** `ESS_MIRROR_CHECKPOINT_ENABLED` defaults to
+`false`, which retains the full journal and revision history. To bound old
+history, first test on disposable copies with representative memory and disk
+limits. After the coordinated upgrade, quiesce writes, verify fresh offline
+backups and set `ESS_MIRROR_CHECKPOINT_ENABLED=true` on **both** peers.
+Wait for both to be mirrored and armed. On each host inspect
+`/app/bin/ess rpc 'IO.inspect(Concord.Engine.Mirror.checkpoint_status())'`.
+Check that `active` is true, `last_error` is nil and the generation and base
+advance. Two successful cuts retire the original journal. Never delete WAL
+or snapshot files manually. Once a ready anchor persists, disabling the flag
+or downgrading in place is unsafe. Rollback requires restoring both backups
+together and reconciling later writes.
+
+Concord retains a 1,024-revision window and schedules dirty checkpoints at
+4,096 operations, 16 MiB of WAL or 60 seconds. The active WAL, journal and
+history each have a 32 MiB budget. Each snapshot can be up to 512 MiB.
+Allow space for retained generations, staging, recovery and the live metadata,
+including operation receipts and jobs. These limits do not cap process memory
+or guarantee a 768 MiB migration. See the
+[Concord upgrade guide](https://github.com/gsmlg-dev/concord/blob/v3.3.1/docs/mirror-checkpoint.md)
+and [ESS #37](https://github.com/gsmlg-opt/ex_storage_service/issues/37).
 
 During a network partition, direct clients to one side until both journals
 and object stores synchronize again. ESS requires paired acknowledgements for
@@ -842,7 +857,7 @@ explicit export/restore boundary; starting the new binary creates or recovers
 only the VSR state under `ESS_METADATA_ROOT`.
 
 The core requires Concord `~> 3.3`. The lockfile selects matching Concord,
-Viewstamped Replication and ExTurso 3.3.0 packages. File-backed VSR now replays
+Viewstamped Replication and ExTurso 3.3.1 packages. File-backed VSR now replays
 the WAL one frame at a time during recovery, preserving its existing WAL and
 checkpoint formats. The packages retain the 3.1.2 fixes for
 committed-prefix transition validation, primary-discovery read deadlines, native

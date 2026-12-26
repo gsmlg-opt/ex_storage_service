@@ -45,6 +45,31 @@ case System.argv() do
 
     IO.puts(index)
 
+  ["checkpoint", minimum] ->
+    mirror = Concord.Engine.Mirror
+    target_index = String.to_integer(minimum)
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    wait = fn wait ->
+      %{checkpoint: %{active: true, last_error: nil} = status} =
+        :erpc.call(target, mirror, :checkpoint_status, [], 5_000)
+
+      cond do
+        status.base_op_number >= target_index ->
+          :ok
+
+        System.monotonic_time(:millisecond) >= deadline ->
+          raise "mirror checkpoint did not reach the committed head"
+
+        true ->
+          unless status.in_progress, do: :ok = :erpc.call(target, mirror, :checkpoint, [], 5_000)
+          Process.sleep(100)
+          wait.(wait)
+      end
+    end
+
+    wait.(wait)
+
   ["peer_cookie", peer, action] ->
     cookie =
       case action do

@@ -323,10 +323,16 @@ enforces decoded object size.
   `ESS_DATA_ROOT` remains the compatibility fallback for split roots.
   `ESS_RA_ROOT` is retained as a legacy embedding compatibility value but is
   not used by Concord 3. Require Concord `~> 3.3` with matching VSR/ExTurso
-  packages. The umbrella lock selects 3.3.0. Keep Mirror checkpointing disabled
-  pending ESS recovery and capacity validation. Back up both roots offline and
-  upgrade both peers together. Mirror appends WAL v2 frames even with checkpoints
-  disabled and retains command version 1. The cohort retains owned normal multi-voter
+  packages. The umbrella lock selects 3.3.1 (incremental Core projection checks,
+  Concord #131). Mirror appends WAL v2 frames even with checkpoints disabled
+  and retains command version 1. Keep `ESS_MIRROR_CHECKPOINT_ENABLED=false`
+  by default. Back up both metadata and blob roots offline, upgrade both peers
+  together, preserve identities and verify rejoin with bootstrap off. Validate
+  capacity on disposable copies before opting in on both peers. A persisted
+  ready anchor requires continued checkpointing. Roll back only by coordinated
+  backup restore and reconciliation. Preserve the external CAS recovery hook
+  and run `e2e/run_mirror_acceptance.py --checkpoints` for stale-peer recovery.
+  The cohort retains owned normal multi-voter
   write/apply and singleton-heartbeat transitions (Concord #105), plus normal
   multi-voter reads/barriers and late acknowledgements (Concord #112).
   Recovery, state-transfer and different-view paths retain exhaustive validation.

@@ -73,6 +73,7 @@ defmodule ExStorageService.RuntimeConfigTest do
     assert Atom.to_string(mirror[:primary]) =~ "ess_runtime_"
     assert mirror[:command_version] == 1
     assert mirror[:assume_single_writer]
+    assert mirror[:checkpoint] == false
     assert mirror[:replication_hook] == ExStorageService.Cluster.MirrorBlobs
     assert config[:ex_storage_service_s3][:enabled]
     assert config[:ex_storage_service_cluster][:enabled]
@@ -81,6 +82,29 @@ defmodule ExStorageService.RuntimeConfigTest do
 
     assert {:error, message} = read_runtime("mirror", nil)
     assert message =~ "two distinct ordered"
+  end
+
+  test "mirror checkpoints require an explicit opt-in and retain the external blob check" do
+    options = %{
+      "ESS_CLUSTER_MEMBERS" => "node-a=LOCAL_NODE,node-b=peer@127.0.0.1",
+      "ESS_MIRROR_CHECKPOINT_ENABLED" => "true"
+    }
+
+    assert {:ok, config} = read_runtime("mirror", nil, options)
+    mirror = config[:concord][:mirror]
+    assert mirror[:checkpoint] == true
+    assert mirror[:command_version] == 1
+    assert mirror[:replication_hook] == ExStorageService.Cluster.MirrorBlobs
+    refute mirror[:bootstrap]
+
+    assert {:error, message} =
+             read_runtime(
+               "mirror",
+               nil,
+               Map.put(options, "ESS_MIRROR_CHECKPOINT_ENABLED", "auto")
+             )
+
+    assert message =~ "ESS_MIRROR_CHECKPOINT_ENABLED must be a boolean"
   end
 
   test "admin listener stays opt-in in mirror mode and disabled in the three-voter cluster" do
