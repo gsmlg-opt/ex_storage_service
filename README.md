@@ -641,8 +641,10 @@ Concord retains a 1,024-revision window and schedules dirty checkpoints at
 4,096 operations, 16 MiB of WAL or 60 seconds. The active WAL, journal and
 history each have a 32 MiB budget. Each snapshot can be up to 512 MiB.
 Allow space for retained generations, staging, recovery and the live metadata,
-including operation receipts and jobs. These limits do not cap process memory
-or guarantee a 768 MiB migration. See the
+including operation receipts and jobs. These limits do not cap process memory.
+The 28,584-object migration at 768 MiB per peer remains blocked. A disposable
+test exceeded that budget with current metadata alone, even without history or
+a WAL. See [Concord #132](https://github.com/gsmlg-dev/concord/issues/132), the
 [Concord upgrade guide](https://github.com/gsmlg-dev/concord/blob/v3.3.1/docs/mirror-checkpoint.md)
 and [ESS #37](https://github.com/gsmlg-opt/ex_storage_service/issues/37).
 

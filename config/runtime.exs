@@ -284,6 +284,8 @@ if mode == :mirror do
 
   # Negotiating checkpoints persists a new storage format on both peers.
   # Never opt an existing full-journal pair in just because it upgraded.
+  # TODO(upstream): gsmlg-dev/concord#132 — verify live catalog memory and
+  # cold recovery under the target limit before approving constrained mirrors.
   config :concord,
     data_dir: metadata_root,
     mirror: [
