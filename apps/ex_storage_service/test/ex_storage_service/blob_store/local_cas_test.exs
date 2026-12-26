@@ -1,7 +1,7 @@
 defmodule ExStorageService.BlobStore.LocalCASTest do
   use ExUnit.Case, async: true
 
-  alias ExStorageService.BlobStore.{LocalCAS, ReadyBlob, StagedBlob}
+  alias ExStorageService.BlobStore.{LocalCAS, ReadyBlob, Source, StagedBlob}
 
   defmodule NoPack do
     def locate(_hash), do: {:error, :not_found}
@@ -139,6 +139,51 @@ defmodule ExStorageService.BlobStore.LocalCASTest do
     end
 
     assert {:error, {:stage, :entity_too_large}} = LocalCAS.stage(["one", "two", "three"], opts)
+  end
+
+  @tag :tmp_dir
+  test "bounded staging syncs on byte crossings before progress and still syncs at commit",
+       %{tmp_dir: tmp_dir} do
+    opts =
+      blob_opts(tmp_dir,
+        fs_module: RecordingFileSystem,
+        stage_sync_bytes: 4,
+        on_stage_progress: fn _, written -> send(self(), {:progress, written}) end
+      )
+
+    assert {:ok, staged} = LocalCAS.stage(["abc", "de", "fg", "h", "i"], opts)
+
+    assert drain_messages() == [
+             {:progress, 3},
+             :fs_sync,
+             {:progress, 5},
+             {:progress, 7},
+             :fs_sync,
+             {:progress, 8},
+             {:progress, 9},
+             :fs_close
+           ]
+
+    assert {:ok, ready} = LocalCAS.commit(staged, opts)
+    assert ready.hash == sha256("abcdefghi")
+    assert [:fs_sync, :fs_close, :fs_rename | _] = drain_messages()
+  end
+
+  @tag :tmp_dir
+  test "a staging sync failure stops progress and removes the temporary file", %{tmp_dir: tmp_dir} do
+    opts =
+      blob_opts(tmp_dir,
+        stage_sync_bytes: 4,
+        faults: %{sync: :enospc},
+        on_stage_progress: fn _, written -> send(self(), {:progress, written}) end
+      )
+
+    chunks = Stream.each(["abc", "de", "fg"], &send(self(), {:read, &1}))
+    body = Source.request_body(Source.stream(chunks, 7))
+    assert {:error, {:sync, :enospc}} = LocalCAS.stage(body, opts)
+    assert drain_messages() == [{:read, "abc"}, {:progress, 3}, {:read, "de"}]
+    assert File.ls!(opts[:tmp_dir]) == []
+    refute File.exists?(LocalCAS.blob_path(sha256("abcdefg"), opts))
   end
 
   @tag :tmp_dir

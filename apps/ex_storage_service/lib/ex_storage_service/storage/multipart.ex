@@ -32,6 +32,8 @@ defmodule ExStorageService.Storage.Multipart do
   alias ExStorageService.Metadata.ListIndex.Multipart, as: MultipartIndex
   alias ExStorageService.Storage.{CAS, Manifest}
 
+  @mirror_sync_bytes 8 * 1024 * 1024
+
   @doc """
   Initiate a new multipart upload. Returns `{:ok, upload_id}`.
   """
@@ -895,6 +897,17 @@ defmodule ExStorageService.Storage.Multipart do
   end
 
   defp stage_parts(streams, size, opts) do
+    # Limit dirty data competing with the mirror's synchronous health probes.
+    # Publication still syncs the complete staging file and both directories.
+    opts =
+      case Context.default() do
+        {:ok, %Context{config: %{mode: :mirror}}} ->
+          Keyword.put(opts, :stage_sync_bytes, @mirror_sync_bytes)
+
+        _ ->
+          opts
+      end
+
     source =
       Source.stateful_stream(
         fn initial, reducer ->

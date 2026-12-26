@@ -55,6 +55,8 @@ defmodule ExStorageService.BlobStore.LocalCAS do
   @doc """
   Stages bytes with a SHA-256 content address. Set `:compute_etag` to false
   when composing multipart bytes whose ETag comes from the part digests.
+  For streamed input, `:stage_sync_bytes` syncs each chunk that crosses the
+  specified byte interval before reporting progress. Commit still syncs the file.
   """
   def stage(data, opts \\ []) do
     fs = fs(opts)
@@ -456,17 +458,19 @@ defmodule ExStorageService.BlobStore.LocalCAS do
 
   defp write_staged(io, enumerable, fs, max_size, opts) do
     progress = Keyword.get(opts, :on_stage_progress)
+    sync_bytes = Keyword.get(opts, :stage_sync_bytes)
 
     try do
       enumerable
       |> Enum.reduce_while(
         initial_digests(Keyword.get(opts, :compute_etag, true)),
         fn chunk, {_, _, previous} = digests ->
-          case write_reader_chunk(io, chunk, digests, max_size, fs) do
-            {:ok, {_, _, written} = next} ->
-              if progress, do: progress.(previous, written)
-              {:cont, next}
-
+          with {:ok, {_, _, written} = next} <-
+                 write_reader_chunk(io, chunk, digests, max_size, fs),
+               :ok <- sync_stage(io, fs, previous, written, sync_bytes, opts) do
+            if progress, do: progress.(previous, written)
+            {:cont, next}
+          else
             {:error, :entity_too_large} ->
               {:halt, {:error, {:stage, :entity_too_large}}}
 
@@ -489,6 +493,14 @@ defmodule ExStorageService.BlobStore.LocalCAS do
       {:error, reason} -> {:error, {:stage, reason}}
     end
   end
+
+  defp sync_stage(io, fs, previous, written, interval, opts)
+       when is_integer(interval) and interval > 0 and
+              div(previous, interval) != div(written, interval) do
+    with :ok <- phase(:sync, opts), do: tagged(:sync, fs.sync(io))
+  end
+
+  defp sync_stage(_, _, _, _, _, _), do: :ok
 
   defp read_staged(io, reader, state, digests, max_size, fs) do
     case invoke_reader(reader, state) do

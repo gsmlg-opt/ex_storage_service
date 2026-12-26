@@ -540,7 +540,9 @@ For multipart completion the writer checks each part's SHA-256 as it builds
 the final object. The peer can assemble the same object from its own parts
 using an authenticated manifest request. It reports byte progress with
 private HTTP 102 responses and acknowledges only after verifying the whole
-hash and size and durably committing the bytes. A peer without the recipe or
+hash and size and durably committing the bytes. Both peers sync the staging
+file at 8 MiB intervals to limit dirty data competing with disk health checks.
+The final file and directory syncs still run. A peer without the recipe or
 usable parts can still receive the verified object by bounded streaming PUT.
 Allow disk space for both parts and the assembled object on each host.
 
