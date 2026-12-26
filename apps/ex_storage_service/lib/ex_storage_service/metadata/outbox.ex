@@ -24,8 +24,25 @@ defmodule ExStorageService.Metadata.Outbox do
       end)
 
     operation_key = Keys.outbox(operation_id)
-    now_ms = now_ms(opts)
     request_fingerprint = fingerprint(events)
+    backend = backend(opts)
+
+    # Repeated maintenance scans can see the same work long after its receipt
+    # was committed. Reuse it without writing another transaction to the WAL.
+    with :ok <- validate_event_ids(events),
+         {:ok, record} <- backend.get(operation_key, read_opts(opts)) do
+      case record do
+        nil ->
+          enqueue_new(backend, operation_id, request_fingerprint, events, opts)
+
+        %{value: operation} ->
+          finish_legacy_enqueue(operation, operation_id, request_fingerprint, opts)
+      end
+    end
+  end
+
+  defp enqueue_new(backend, operation_id, request_fingerprint, events, opts) do
+    operation_key = Keys.outbox(operation_id)
 
     operation = %{
       schema: 2,
@@ -33,7 +50,7 @@ defmodule ExStorageService.Metadata.Outbox do
       request_fingerprint: request_fingerprint,
       result: %{operation_id: operation_id, kind: :legacy_outbox},
       events: events,
-      committed_at_ms: now_ms
+      committed_at_ms: now_ms(opts)
     }
 
     spec = %{
@@ -42,25 +59,32 @@ defmodule ExStorageService.Metadata.Outbox do
       failure: []
     }
 
-    backend = backend(opts)
+    # Concord binds an idempotency key to the complete transaction, including
+    # timestamps. The create-if-absent compare selects the winning receipt.
+    transaction_id = fingerprint({:enqueue, spec})
 
-    transaction_id = idempotency_key(:enqueue, operation_key, 0, request_fingerprint)
+    result =
+      case backend.transaction(spec, transaction_opts(opts, transaction_id)) do
+        {:error, reason} when reason in @ambiguous_errors ->
+          # The transaction receipt may have expired. Check the durable operation.
+          case backend.resolve_transaction(transaction_id, read_opts(opts)) do
+            {:error, :not_found} -> {:ok, :unknown}
+            resolved -> resolved
+          end
 
-    case backend.transaction(spec, transaction_opts(opts, transaction_id)) do
-      {:ok, _result} ->
-        finish_legacy_enqueue(backend, operation_id, request_fingerprint, opts)
+        outcome ->
+          outcome
+      end
 
-      {:error, reason} when reason in @ambiguous_errors ->
-        case backend.resolve_transaction(transaction_id, read_opts(opts)) do
-          {:ok, _result} ->
-            finish_legacy_enqueue(backend, operation_id, request_fingerprint, opts)
+    with {:ok, _} <- result,
+         {:ok, record} <- backend.get(operation_key, read_opts(opts)) do
+      case record do
+        %{value: committed} ->
+          finish_legacy_enqueue(committed, operation_id, request_fingerprint, opts)
 
-          {:error, resolve_reason} ->
-            {:error, resolve_reason}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
+        nil ->
+          {:error, :unknown_transaction_outcome}
+      end
     end
   end
 
@@ -149,24 +173,22 @@ defmodule ExStorageService.Metadata.Outbox do
     operation_id = field(operation, :operation_id)
     now_ms = now_ms(opts)
 
-    with {:ok, job} <-
-           Job.new(operation_id, event, now_ms, max_attempts: job_max_attempts(opts)) do
-      job_key = Keys.job(job.job_id)
+    with :ok <- validate_event_ids(field(operation, :events)),
+         {:ok, job} <-
+           Job.new(operation_id, event, now_ms, max_attempts: job_max_attempts(opts)),
+         {:ok, job_compare, job_writes} <- job_publication(backend, job, attempts_left, opts) do
       updated_operation = mark_dispatched(operation, job.job_id, now_ms)
 
       spec = %{
         compare: [
           {:mod_revision, operation_key, :==, revision},
-          {:exists, job_key, :==, false}
+          job_compare
         ],
-        success: [
-          {:put, job_key, Job.to_map(job), %{}},
-          {:put, operation_key, updated_operation, %{}}
-        ],
+        success: job_writes ++ [{:put, operation_key, updated_operation, %{}}],
         failure: []
       }
 
-      idempotency_key = idempotency_key(:materialize, operation_key, revision, job.job_id)
+      idempotency_key = fingerprint({:materialize, spec})
 
       case backend.transaction(spec, transaction_opts(opts, idempotency_key)) do
         {:ok, %{succeeded: true}} ->
@@ -192,6 +214,57 @@ defmodule ExStorageService.Metadata.Outbox do
       end
     end
   end
+
+  # A new plan can contain a subset of an older plan's scrub targets. The job
+  # ID identifies a specific hash, node generation and verification timestamp.
+  # After a lost compare, fence an identical existing job by revision. Never
+  # rewrite its lease, attempts or original operation ID.
+  defp job_publication(backend, job, attempts_left, opts) do
+    key = Keys.job(job.job_id)
+
+    existing =
+      if attempts_left < max_attempts(opts),
+        do: backend.get(key, read_opts(opts)),
+        else: {:ok, nil}
+
+    case existing do
+      {:ok, nil} ->
+        {:ok, {:exists, key, :==, false}, [{:put, key, Job.to_map(job), %{}}]}
+
+      {:ok, %{value: value, mod_revision: revision}} ->
+        with {:ok, current} <- Job.cast(value),
+             true <- current.max_attempts == job.max_attempts,
+             :ok <- same_job(current, job.operation_id, job.job_id, job.kind, job.payload) do
+          {:ok, {:mod_revision, key, :==, revision}, []}
+        else
+          false -> {:error, :job_id_conflict}
+          error -> error
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp same_job(
+         %Job{operation_id: op, job_id: id, kind: kind, payload: payload},
+         op,
+         id,
+         kind,
+         payload
+       ),
+       do: :ok
+
+  defp same_job(
+         %Job{operation_id: "repair-plan-" <> _, job_id: id, kind: :scrub, payload: payload},
+         "repair-plan-" <> _,
+         id,
+         :scrub,
+         payload
+       ),
+       do: :ok
+
+  defp same_job(_, _, _, _, _), do: {:error, :job_id_conflict}
 
   defp resolve_ambiguous(
          backend,
@@ -271,10 +344,15 @@ defmodule ExStorageService.Metadata.Outbox do
     end)
   end
 
-  # Committed receipts with no events have no dispatch state to update.
-  defp materialize_entry(%{key: key, value: %{schema: 2, operation_id: id, events: []}}, opts)
-       when is_binary(id) do
-    if key == Keys.outbox(id) and max_attempts(opts) != 0,
+  # The dispatcher claims jobs in a separate page scan. It only needs to
+  # materialize pending events, whereas callers asking for jobs verify them.
+  defp materialize_entry(%{key: key, value: %{schema: 2, operation_id: id, events: events}}, opts)
+       when is_binary(id) and is_list(events) do
+    dispatched? =
+      Keyword.get(opts, :pending_only, false) and
+        Enum.all?(events, &(normalize_state(field(&1, :state)) == :dispatched))
+
+    if key == Keys.outbox(id) and max_attempts(opts) != 0 and (events == [] or dispatched?),
       do: {:ok, []},
       else: materialize(id, opts)
   end
@@ -282,24 +360,22 @@ defmodule ExStorageService.Metadata.Outbox do
   defp materialize_entry(%{value: operation}, opts),
     do: materialize(field(operation, :operation_id), opts)
 
-  defp finish_legacy_enqueue(backend, operation_id, request_fingerprint, opts) do
-    case backend.get(Keys.outbox(operation_id), read_opts(opts)) do
-      {:ok, %{value: operation}} ->
-        if field(operation, :request_fingerprint) == request_fingerprint do
-          case materialize(operation_id, opts) do
-            {:ok, _jobs} -> :ok
-            {:error, reason} -> {:error, reason}
-          end
-        else
-          {:error, :operation_id_conflict}
-        end
-
-      {:ok, nil} ->
-        {:error, :unknown_transaction_outcome}
-
-      {:error, reason} ->
-        {:error, reason}
+  defp finish_legacy_enqueue(operation, operation_id, request_fingerprint, opts) do
+    if field(operation, :operation_id) == operation_id and
+         field(operation, :request_fingerprint) == request_fingerprint do
+      case materialize(operation_id, opts) do
+        {:ok, _jobs} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, :operation_id_conflict}
     end
+  end
+
+  defp validate_event_ids(events) do
+    if Enum.uniq_by(events, &field(&1, :id)) == Enum.uniq(events),
+      do: :ok,
+      else: {:error, :job_id_conflict}
   end
 
   defp load_materialized_jobs(backend, operation, opts) do
@@ -311,8 +387,20 @@ defmodule ExStorageService.Metadata.Outbox do
 
       case backend.get(Keys.job(job_id), read_opts(opts)) do
         {:ok, %{value: value}} ->
-          case Job.cast(value) do
-            {:ok, job} -> {:cont, {:ok, [job | jobs]}}
+          with {:ok, job} <- Job.cast(value),
+               true <-
+                 job.job_id == job_id and field(event, :max_attempts) in [nil, job.max_attempts],
+               :ok <-
+                 same_job(
+                   job,
+                   field(operation, :operation_id),
+                   field(event, :id),
+                   field(event, :kind),
+                   field(event, :payload, %{})
+                 ) do
+            {:cont, {:ok, [job | jobs]}}
+          else
+            false -> {:halt, {:error, :job_id_conflict}}
             {:error, reason} -> {:halt, {:error, reason}}
           end
 
@@ -359,10 +447,6 @@ defmodule ExStorageService.Metadata.Outbox do
 
   defp plain_map(%_{} = struct), do: Map.from_struct(struct)
   defp plain_map(map), do: map
-
-  defp idempotency_key(action, operation_key, revision, job_id) do
-    fingerprint({action, operation_key, revision, job_id})
-  end
 
   defp fingerprint(term) do
     term

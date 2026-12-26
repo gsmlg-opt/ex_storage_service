@@ -119,7 +119,7 @@ defmodule ExStorageService.Cluster.Outbox.Dispatcher do
     case state.outbox.materialize_page(
            state.outbox_cursor,
            state.page_size,
-           metadata_opts(state)
+           Keyword.put(metadata_opts(state), :pending_only, true)
          ) do
       {:ok, %{next_cursor: cursor}} ->
         %{state | outbox_cursor: cursor}

@@ -41,6 +41,7 @@ defmodule ExStorageService.Metadata.DurableJobsTest do
           results: %{},
           transactions: [],
           reads: [],
+          hide_receipts: Keyword.get(opts, :hide_receipts, false),
           timeout_after_commit: Keyword.get(opts, :timeout_after_commit, 0)
         }
       end)
@@ -158,6 +159,7 @@ defmodule ExStorageService.Metadata.DurableJobsTest do
     def resolve_transaction(idempotency_key, opts) do
       Agent.get(engine(opts), fn state ->
         case Map.get(state.results, idempotency_key) do
+          %{result: _} when state.hide_receipts -> {:error, :not_found}
           %{result: result} -> {:ok, result}
           nil -> {:error, :not_found}
         end
@@ -325,6 +327,169 @@ defmodule ExStorageService.Metadata.DurableJobsTest do
              Backend.records(backend)
              |> Map.keys()
              |> Enum.count(&String.starts_with?(&1, Keys.job_prefix()))
+  end
+
+  test "a later legacy retry preserves the first receipt and live lease after ambiguous commits" do
+    {:ok, backend} = Backend.start_link(timeout_after_commit: 2)
+    opts = [backend: Backend, engine: backend, operation_id: "legacy-retry"]
+    scrub = event("same-job", :scrub)
+
+    assert :ok = Outbox.enqueue_legacy([scrub], [now_ms: 100] ++ opts)
+    assert {:ok, %Job{fencing_token: 1}} = JobStore.claim("same-job", "a", 101, 500, opts)
+    committed = Backend.records(backend)
+    writes = Backend.transactions(backend)
+
+    assert :ok = Outbox.enqueue_legacy([scrub], [now_ms: 102] ++ opts)
+
+    for other <- [
+          %{scrub | payload: %{hash: "changed"}},
+          %{scrub | kind: :cleanup},
+          %{scrub | id: "different-job"}
+        ] do
+      assert {:error, :operation_id_conflict} =
+               Outbox.enqueue_legacy([other], [now_ms: 103] ++ opts)
+    end
+
+    assert Backend.records(backend) == committed
+    assert Backend.transactions(backend) == writes
+  end
+
+  test "ambiguous writes can resolve from the durable operation after transaction receipts expire" do
+    {:ok, backend} = Backend.start_link(timeout_after_commit: 2, hide_receipts: true)
+    opts = [backend: Backend, engine: backend, operation_id: "expired-receipts"]
+    assert :ok = Outbox.enqueue_legacy([event("job")], [now_ms: 100] ++ opts)
+    assert :ok = Outbox.enqueue_legacy([event("job")], [now_ms: 101] ++ opts)
+    assert {:ok, %Job{created_at_ms: 100}} = JobStore.get("job", opts)
+    assert length(Backend.transactions(backend)) == 2
+  end
+
+  test "concurrent legacy enqueues at different clocks converge on one operation" do
+    {:ok, backend} = Backend.start_link()
+    {:ok, barrier} = Barrier.start_link(2)
+    opts = [backend: Backend, engine: backend, operation_id: "racing-enqueue", barrier: barrier]
+
+    tasks =
+      for now <- [100, 101] do
+        Task.async(fn -> Outbox.enqueue_legacy([event("race")], [now_ms: now] ++ opts) end)
+      end
+
+    assert [:ok, :ok] = Task.await_many(tasks)
+    assert map_size(Backend.records(backend)) == 2
+
+    assert {:ok, [%Job{job_id: "race", operation_id: "racing-enqueue"}]} =
+             Outbox.materialize("racing-enqueue", opts)
+  end
+
+  test "dispatchers reading the same pending revision at different times return the same job" do
+    {:ok, backend} = Backend.start_link(timeout_after_commit: 1)
+    {:ok, barrier} = Barrier.start_link(2)
+    key = Keys.outbox("racing-dispatch")
+    Backend.seed(backend, key, operation("racing-dispatch", [event("race", :scrub)]))
+
+    tasks =
+      for now <- [100, 101] do
+        Task.async(fn ->
+          Outbox.materialize("racing-dispatch",
+            backend: Backend,
+            engine: backend,
+            barrier: barrier,
+            now_ms: now
+          )
+        end)
+      end
+
+    assert [{:ok, [job]}, {:ok, [job]}] = Task.await_many(tasks)
+    assert job.created_at_ms in [100, 101]
+    assert job.fencing_token == 0
+    assert map_size(Backend.records(backend)) == 2
+
+    assert [%{state: :dispatched, dispatched_at_ms: time}] =
+             Backend.records(backend)[key].value.events
+
+    assert time == job.created_at_ms
+  end
+
+  test "legacy events with the same ID and different payloads cannot share one job" do
+    {:ok, backend} = Backend.start_link()
+    opts = [backend: Backend, engine: backend, operation_id: "duplicate"]
+    first = event("collision")
+    second = %{first | payload: %{hash: "different"}}
+
+    assert {:error, :job_id_conflict} = Outbox.enqueue_legacy([first, second], opts)
+    assert Backend.records(backend) == %{}
+  end
+
+  test "overlapping repair plans reuse only the identical scrub occurrence without resetting its lease" do
+    {:ok, backend} = Backend.start_link()
+    opts = [backend: Backend, engine: backend, now_ms: 100]
+    first = event("scrub-a", :scrub)
+    other = event("scrub-b", :scrub)
+
+    assert :ok = Outbox.enqueue_legacy([first, other], [operation_id: "repair-plan-both"] ++ opts)
+
+    assert {:ok, running} =
+             JobStore.claim("scrub-b", "b", 101, 500, [owner_generation: 2] ++ opts)
+
+    # Once the first target has been verified, the next scan plans only the
+    # second target. Its event ID still identifies the same verification.
+    assert :ok = Outbox.enqueue_legacy([other], [operation_id: "repair-plan-b"] ++ opts)
+    assert {:ok, [^running]} = Outbox.materialize("repair-plan-b", opts)
+    assert {:ok, ^running} = JobStore.get("scrub-b", opts)
+
+    assert {:ok, %{state: :completed}} =
+             JobStore.complete(
+               "scrub-b",
+               "b",
+               running.fencing_token,
+               102,
+               [owner_generation: 2] ++ opts
+             )
+
+    for {id, conflicting} <- [
+          {"repair-plan-changed", %{other | payload: %{hash: "new"}}},
+          {"repair-plan-kind", %{other | kind: :repair_blob}},
+          {"unrelated", other}
+        ] do
+      assert {:error, :job_id_conflict} =
+               Outbox.enqueue_legacy([conflicting], [operation_id: id] ++ opts)
+
+      assert [%{state: :pending}] = Backend.records(backend)[Keys.outbox(id)].value.events
+    end
+  end
+
+  test "a dispatched record cannot return an unrelated job with the same key" do
+    {:ok, backend} = Backend.start_link()
+    opts = [backend: Backend, engine: backend, operation_id: "legacy", now_ms: 100]
+    assert :ok = Outbox.enqueue_legacy([event("job")], opts)
+    original = Backend.records(backend)[Keys.job("job")].value
+
+    for invalid <- [
+          %{original | kind: :cleanup},
+          %{original | payload: %{}},
+          %{original | job_id: "other"},
+          %{original | operation_id: "different"}
+        ] do
+      Backend.seed(backend, Keys.job("job"), invalid)
+      assert {:error, :job_id_conflict} = Outbox.materialize("legacy", opts)
+    end
+  end
+
+  test "dispatch polling advances past dispatched receipts without reading their jobs again" do
+    {:ok, backend} = Backend.start_link()
+    opts = [backend: Backend, engine: backend, now_ms: 100, pending_only: true]
+    done = Map.merge(event("finished"), %{state: :dispatched, job_id: "finished"})
+    key = Keys.outbox("a")
+    Backend.seed(backend, key, operation("a", [done]))
+    Backend.seed(backend, Keys.outbox("b"), operation("b", [event("pending")]))
+
+    assert {:ok, %{jobs: [], next_cursor: ^key}} = Outbox.materialize_page(nil, 1, opts)
+    assert Backend.reads(backend) == []
+
+    assert {:ok, %{jobs: [%Job{job_id: "pending"}], next_cursor: nil}} =
+             Outbox.materialize_page(key, 1, opts)
+
+    assert {:error, {:missing_materialized_job, "finished"}} =
+             Outbox.materialize_page(nil, 1, Keyword.delete(opts, :pending_only))
   end
 
   test "two workers racing at a deterministic read barrier claim one live lease" do
