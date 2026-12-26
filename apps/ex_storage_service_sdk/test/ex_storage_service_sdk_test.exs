@@ -361,6 +361,44 @@ defmodule ExStorageServiceSdkTest do
                  [{1, ~s("p1")}]
                )
     end
+
+    test "chunked completion progress leaves the final XML authoritative" do
+      success =
+        ~s(<CompleteMultipartUploadResult><ETag>"final-1"</ETag></CompleteMultipartUploadResult>)
+
+      failure = "<Error><Code>ServiceUnavailable</Code><Message>late</Message></Error>"
+
+      {endpoint, _} =
+        WireServer.start(fn listener, _owner ->
+          for document <- [success, failure] do
+            {:ok, socket} = :gen_tcp.accept(listener, 15_000)
+            %{method: "POST"} = WireServer.request(socket)
+
+            :ok =
+              :gen_tcp.send(socket, [
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                "1\r\n \r\n1\r\n \r\n",
+                Integer.to_string(byte_size(document), 16),
+                "\r\n",
+                document,
+                "\r\n0\r\n\r\n"
+              ])
+
+            :gen_tcp.close(socket)
+          end
+        end)
+
+      s3 = client(endpoint)
+
+      complete = fn id ->
+        ExStorageServiceSdk.complete_multipart_upload(s3, "bucket", "big", id, [{1, ~s("p1")}])
+      end
+
+      assert {:ok, %{result: %{"ETag" => ~s("final-1")}}} = complete.("success")
+
+      assert {:error, %Error{category: :service, code: "ServiceUnavailable", http_status: 200}} =
+               complete.("failed")
+    end
   end
 
   describe "configuration capture" do
