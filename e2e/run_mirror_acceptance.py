@@ -280,7 +280,8 @@ def check_aged_scrubs(pair, clients, bucket, payload):
     result = clients[0].complete_multipart_upload(
         Bucket=bucket, Key=key, UploadId=upload,
         MultipartUpload={"Parts": parts})
-    require(result.get("ETag", "").strip('"').endswith("-2"), "missing multipart completion result")
+    etag = hashlib.md5(b"".join(hashlib.md5(body).digest() for body in bodies)).hexdigest()
+    require(result.get("ETag") == f'"{etag}-2"', "incorrect multipart completion result")
     expected = b"".join(bodies)
 
     def scrubbed():

@@ -70,38 +70,12 @@ case System.argv() do
 
     wait.(wait)
 
-  ["age-scrub", hash] ->
-    source = """
-    alias ExStorageService.Metadata.Backend.Concord, as: Backend
-    alias ExStorageService.Metadata.Keys
-    aged = DateTime.utc_now() |> DateTime.add(-25, :hour) |> DateTime.to_iso8601()
-
-    Concord.Engine.Mirror.with_paired_writes(fn ->
-      {:ok, %{entries: [_, _] = entries, next_cursor: nil}} =
-        Backend.list_page(Keys.blob_location_prefix(hash), nil, 3, consistency: :strong)
-
-      ["a", "b"] = Enum.sort(Enum.map(entries, & &1.value.node_id))
-      compare = Enum.map(entries, &{:mod_revision, &1.key, :==, &1.mod_revision})
-      writes = Enum.map(entries, &{:put, &1.key, %{&1.value | verified_at: aged}, %{}})
-      {:ok, %{succeeded: true}} = Backend.transaction(%{compare: compare, success: writes, failure: []})
-      :ok
-    end)
-    """
-
-    {:ok, _bindings} = :erpc.call(target, Code, :eval_string, [source, [hash: hash]], timeout)
-
-  ["scrubbed", hash] ->
-    {:ok, %{jobs: jobs, next_cursor: nil}} =
-      :erpc.call(target, ExStorageService.Metadata.JobStore, :list_page, [nil, 100], 5_000)
-
-    targets =
-      for job <- jobs,
-          job.kind == :scrub and job.payload.hash == hash and job.state == :completed,
-          job.owner_node == job.payload.target_node_id and job.owner_generation == 1,
-          job.fencing_token > 0 and job.lease_until_ms == 0,
-          do: job.owner_node
-
-    unless Enum.sort(targets) == ["a", "b"], do: System.halt(1)
+  [action, hash] when action in ["age-scrub", "scrubbed"] ->
+    probe = File.read!(Path.join(__DIR__, "mirror_scrub_probe.exs"))
+    source = "(#{probe}).(action, hash, nodes)"
+    bindings = [action: action, hash: hash, nodes: ["a", "b"]]
+    {result, _} = :erpc.call(target, Code, :eval_string, [source, bindings], timeout)
+    unless result == true, do: System.halt(1)
 
   ["peer_cookie", peer, action] ->
     cookie =

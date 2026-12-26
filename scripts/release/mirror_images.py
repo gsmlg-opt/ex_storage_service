@@ -18,7 +18,8 @@ import boto3
 from botocore.config import Config
 
 
-DATA_ROOT = "/tmp/ess-mirror"
+DATA_ROOT = "/data"
+SCRUB_PROBE = Path(__file__).resolve().parents[2] / "e2e/scripts/mirror_scrub_probe.exs"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -29,7 +30,8 @@ def docker(*args, env=None, check=True, timeout=90):
 
 def start_node(network, name, arch, image, shared, cleanup):
     platform = f"linux/{arch}"
-    docker("pull", "--platform", platform, image, timeout=240)
+    if shared["ESS_CLUSTER_BOOTSTRAP"] == "true":
+        docker("pull", "--platform", platform, image, timeout=240)
     actual_platform = docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image)
     if actual_platform != platform:
         raise RuntimeError(f"{arch} manifest resolved to {actual_platform}")
@@ -39,6 +41,7 @@ def start_node(network, name, arch, image, shared, cleanup):
     env_args = [part for key in env for part in ("--env", key)]
     docker("create", "--name", name, "--platform", platform, "--network", network,
            "--network-alias", host, "--hostname", host, "--publish", "127.0.0.1::9000",
+           "--volume", f"{name}-data:{DATA_ROOT}",
            *env_args, image, env=dict(os.environ, **env))
     cleanup.callback(docker, "rm", "--force", "--volumes", name)
     docker("start", name)
@@ -47,7 +50,8 @@ def start_node(network, name, arch, image, shared, cleanup):
 
 def wait_ready(nodes, urls):
     status = ('case Concord.Engine.Mirror.status([]) do '
-              '{:ok, %{state: :mirrored}} -> IO.puts("ESS_IMAGE_MIRRORED"); _ -> :wait end')
+              '{:ok, %{state: :mirrored, armed: true, peer_armed: true}} -> '
+              'IO.puts("ESS_IMAGE_MIRRORED"); _ -> :wait end')
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         ready = []
@@ -70,8 +74,8 @@ def wait_ready(nodes, urls):
     raise RuntimeError("Both members must be ready and report a healthy mirror pair")
 
 
-def verify_pair(nodes, urls, access_key, secret_key):
-    docker("exec", nodes[0], "/app/bin/ess", "rpc",
+def seed(node):
+    docker("exec", node, "/app/bin/ess", "rpc",
            "alias ExStorageService.IAM.{AccessKey, Policy, User}; "
            '{:ok, user} = User.create_user("image-smoke"); '
            '{:ok, policy} = Policy.create_policy("image-smoke", Policy.full_access_statements()); '
@@ -79,6 +83,9 @@ def verify_pair(nodes, urls, access_key, secret_key):
            "case AccessKey.create_fixed_access_key(user.id, "
            'System.fetch_env!("MIRROR_SMOKE_ACCESS_KEY"), System.fetch_env!("MIRROR_SMOKE_SECRET_KEY")) '
            'do {:ok, _} -> :ok; _ -> raise "Could not seed mirror smoke IAM" end')
+
+
+def verify_pair(nodes, urls, access_key, secret_key, bootstrap):
     clients = [
         boto3.client("s3", endpoint_url=url, region_name="us-east-1",
                      aws_access_key_id=access_key, aws_secret_access_key=secret_key,
@@ -88,18 +95,75 @@ def verify_pair(nodes, urls, access_key, secret_key):
         for url in urls
     ]
     bucket = "mixed-image-smoke"
-    clients[0].create_bucket(Bucket=bucket)
-    for arch, writer, reader in (("amd64", clients[0], clients[1]), ("arm64", clients[1], clients[0])):
-        payload = f"Signed mirror image smoke from {arch}".encode()
-        writer.put_object(Bucket=bucket, Key=arch, Body=payload)
-        digest = hashlib.sha256(payload).hexdigest()
-        path = f"{DATA_ROOT}/cas/objects/sha256/{digest[:2]}/{digest[2:]}"
-        for node in nodes:
-            if docker("exec", node, "sha256sum", path).split()[0] != digest:
-                raise RuntimeError(f"Acknowledged {arch} object failed CAS verification on {node}")
-        with reader.get_object(Bucket=bucket, Key=arch)["Body"] as body:
+    if bootstrap:
+        seed(nodes[0])
+        clients[0].create_bucket(Bucket=bucket)
+    objects = {}
+    for arch, writer in zip(("amd64", "arm64"), clients):
+        objects[arch] = f"Signed mirror image smoke from {arch}".encode()
+        if bootstrap:
+            writer.put_object(Bucket=bucket, Key=arch, Body=objects[arch])
+    for key, payload in objects.items():
+        verify_object(nodes, clients, bucket, key, payload)
+
+    if not bootstrap:
+        verify_maintenance(nodes, urls, clients, bucket, objects["amd64"])
+
+
+def verify_object(nodes, clients, bucket, key, payload):
+    digest = hashlib.sha256(payload).hexdigest()
+    path = f"{DATA_ROOT}/cas/objects/sha256/{digest[:2]}/{digest[2:]}"
+    for node, reader in zip(nodes, clients):
+        if docker("exec", node, "sha256sum", path).split()[0] != digest:
+            raise RuntimeError(f"Acknowledged {key} object failed CAS verification on {node}")
+        with reader.get_object(Bucket=bucket, Key=key)["Body"] as body:
             if body.read() != payload:
-                raise RuntimeError(f"Opposite architecture did not return the acknowledged {arch} body")
+                raise RuntimeError(f"{node} did not return the acknowledged {key} body")
+
+
+def verify_maintenance(nodes, urls, clients, bucket, payload):
+    digest = hashlib.sha256(payload).hexdigest()
+    source = SCRUB_PROBE.read_text()
+
+    def probe(action):
+        expression = (f'if ({source}).("{action}", "{digest}", ["amd64", "arm64"]), '
+                      'do: IO.puts("ESS_SCRUB_OK")')
+        return "ESS_SCRUB_OK" in docker("exec", nodes[0], "/app/bin/ess", "rpc", expression).splitlines()
+
+    if not probe("age-scrub"):
+        raise RuntimeError("Could not age the two synthetic image replicas")
+    multipart = complete_multipart(clients, bucket)
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        for url, reader in zip(urls, clients):
+            with HTTP.open(url + "/health/ready", timeout=3) as response:
+                if response.status != 200:
+                    raise RuntimeError("Mixed mirror lost readiness during scrub")
+            with reader.get_object(Bucket=bucket, Key="amd64")["Body"] as body:
+                if body.read() != payload:
+                    raise RuntimeError("Mixed mirror lost the object being scrubbed")
+        if probe("scrubbed"):
+            verify_object(nodes, clients, bucket, "multipart", multipart)
+            return
+        time.sleep(1)
+    raise RuntimeError("Both image replicas must complete their fenced scrubs")
+
+
+def complete_multipart(clients, bucket):
+    key = "multipart"
+    bodies = [b"m" * (5 * 1024 * 1024), b"mixed mirror after cold restart"]
+    upload_id = clients[0].create_multipart_upload(Bucket=bucket, Key=key)["UploadId"]
+    parts = []
+    for number, (client, body) in enumerate(zip(clients, bodies), start=1):
+        result = client.upload_part(Bucket=bucket, Key=key, UploadId=upload_id,
+                                    PartNumber=number, Body=body)
+        parts.append({"PartNumber": number, "ETag": result["ETag"]})
+    result = clients[1].complete_multipart_upload(
+        Bucket=bucket, Key=key, UploadId=upload_id, MultipartUpload={"Parts": parts})
+    digest = hashlib.md5(b"".join(hashlib.md5(body).digest() for body in bodies)).hexdigest()
+    if result.get("ETag") != f'"{digest}-2"':
+        raise RuntimeError("Mixed-architecture completion returned an invalid multipart ETag")
+    return b"".join(bodies)
 
 
 def smoke(images, output):
@@ -109,7 +173,7 @@ def smoke(images, output):
     secret_key = secrets.token_hex(20)
     shared = dict(ESS_MODE="mirror", ESS_DATA_ROOT=DATA_ROOT, ESS_CLUSTER_NAME=name,
                   ESS_CLUSTER_MEMBERS="amd64=ess@amd64.ess,arm64=ess@arm64.ess",
-                  ESS_CLUSTER_BOOTSTRAP="true", ESS_S3_AUTH_ENABLED="true",
+                  ESS_S3_AUTH_ENABLED="true",
                   ESS_INTERNAL_BIND="0.0.0.0",
                   ESS_INTERNAL_SECRET=secrets.token_hex(32), ESS_MASTER_KEY=secrets.token_hex(32),
                   RELEASE_DISTRIBUTION="name", RELEASE_COOKIE=secrets.token_hex(24),
@@ -118,17 +182,32 @@ def smoke(images, output):
     with ExitStack() as cleanup:
         docker("network", "create", name)
         cleanup.callback(docker, "network", "rm", name)
-        urls = []
-        try:
-            for node, (arch, image) in zip(nodes, images.items()):
-                urls.append(start_node(name, node, arch, image, shared, cleanup))
-            wait_ready(nodes, urls)
-            verify_pair(nodes, urls, access_key, secret_key)
-        except Exception:
-            for node in nodes[:len(urls)]:
-                print(docker("logs", "--tail", "80", node, check=False), flush=True)
-            raise
+        for node in nodes:
+            docker("volume", "create", f"{node}-data")
+            cleanup.callback(docker, "volume", "rm", f"{node}-data")
+        # Recreate both containers on the same independent roots and identities.
+        # Only the first, empty pair may bootstrap or create IAM credentials.
+        for bootstrap in (True, False):
+            shared["ESS_CLUSTER_BOOTSTRAP"] = str(bootstrap).lower()
+            with ExitStack() as containers:
+                urls = []
+                try:
+                    for node, (arch, image) in zip(nodes, images.items()):
+                        urls.append(start_node(name, node, arch, image, shared, containers))
+                    wait_ready(nodes, urls)
+                    verify_pair(nodes, urls, access_key, secret_key, bootstrap)
+                    if bootstrap:
+                        docker("stop", "--time", "30", *nodes)
+                        for node in nodes:
+                            if docker("inspect", "--format", "{{.State.ExitCode}}", node) != "0":
+                                raise RuntimeError(f"{node} failed to stop cleanly before rejoin")
+                except Exception:
+                    for node in nodes[:len(urls)]:
+                        print(docker("logs", "--tail", "80", node, check=False), flush=True)
+                    raise
     output.write_text(json.dumps({"images": images, "readiness": 200,
+                                 "cold_restart": True, "verified_multipart": list(images),
+                                 "verified_scrubs": list(images),
                                  "mirror": "mirrored", "verified_s3_writes": list(images)}, indent=2) + "\n")
 
 
