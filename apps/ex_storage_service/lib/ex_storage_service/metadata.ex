@@ -10,6 +10,7 @@ defmodule ExStorageService.Metadata do
   """
 
   alias ExStorageService.Metadata.ObjectCommit
+  alias ExStorageService.Metadata.Backend.Concord, as: ConcordBackend
 
   ## Bucket operations
 
@@ -33,18 +34,17 @@ defmodule ExStorageService.Metadata do
     end
   end
 
-  def list_buckets do
-    case Concord.get_all() do
-      {:ok, all} ->
-        buckets =
-          all
-          |> Enum.filter(fn {k, _v} -> String.starts_with?(k, "bucket:") end)
-          |> Enum.map(fn {_k, v} -> v end)
+  def list_buckets, do: list_buckets(nil, [])
 
-        {:ok, buckets}
+  # Avoid copying the entire object catalog into each ListBuckets request.
+  defp list_buckets(cursor, acc) do
+    with {:ok, page} <- ConcordBackend.list_page("bucket:", cursor, 100) do
+      buckets = Enum.reduce(page.entries, acc, &[&1.value | &2])
 
-      error ->
-        error
+      case page.next_cursor do
+        nil -> {:ok, Enum.reverse(buckets)}
+        next -> list_buckets(next, buckets)
+      end
     end
   end
 

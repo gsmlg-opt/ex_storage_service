@@ -46,6 +46,15 @@ defmodule ExStorageServiceS3.Plugs.Authorize do
         # The control document is authorized entry by entry after bounded parsing.
         conn
 
+      %{name: :list_buckets} ->
+        mode = Application.get_env(:ex_storage_service, :s3_list_buckets_mode, :aws)
+
+        case Policy.bucket_discovery(conn.assigns[:user_id], mode) do
+          :allow -> conn
+          {:filter, filter} -> assign(conn, :bucket_filter, filter)
+          :deny -> deny(conn)
+        end
+
       %{name: _} = operation ->
         {action, legacy_action} = permission(operation)
         resource = resource_arn(operation.bucket, operation.key)

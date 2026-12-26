@@ -23,6 +23,23 @@ defmodule ExStorageService.RuntimeConfigTest do
   IO.write(Base.encode64(:erlang.term_to_binary(result)))
   """
 
+  test "bucket discovery defaults to AWS and only accepts the supported modes" do
+    assert {:ok, config} = read_runtime("standalone", nil)
+    assert config[:ex_storage_service][:s3_list_buckets_mode] == :aws
+
+    for {value, expected} <- [{"aws", :aws}, {"minio", :minio}] do
+      assert {:ok, config} =
+               read_runtime("standalone", nil, %{"ESS_S3_LIST_BUCKETS_MODE" => value})
+
+      assert config[:ex_storage_service][:s3_list_buckets_mode] == expected
+    end
+
+    assert {:error, message} =
+             read_runtime("standalone", nil, %{"ESS_S3_LIST_BUCKETS_MODE" => "all"})
+
+    assert message =~ "ESS_S3_LIST_BUCKETS_MODE must be aws or minio"
+  end
+
   test "both modes retain command version zero when no override is supplied" do
     for mode <- ["standalone", "cluster"] do
       assert {:ok, config} = read_runtime(mode, nil)

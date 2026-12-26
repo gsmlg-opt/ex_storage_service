@@ -64,6 +64,66 @@ defmodule ExStorageServiceS3.AuthorizationHTTPTest do
     end
   end
 
+  test "scoped discovery is opt-in and lists only authorized bucket ARNs", context do
+    %{user: user, credentials: credentials, bucket: bucket} = context
+    private = "private-#{System.unique_integer([:positive])}"
+    :ok = Metadata.create_bucket(private)
+    on_exit(fn -> Metadata.delete_bucket(private) end)
+
+    grant(user.id, ["s3:ListBucket"], ["arn:aws:s3:::#{bucket}"])
+    grant(user.id, ["s3:*"], ["arn:aws:s3:::#{bucket}/*"])
+    assert {:ok, %{status: 403}} = signed(credentials, :get, "/")
+
+    enable_minio_discovery()
+    assert {:ok, %{status: 200}} = signed(credentials, :head, "/#{bucket}")
+    assert {:ok, %{status: 200}} = signed(credentials, :get, "/#{bucket}?list-type=2")
+    assert {:ok, %{status: 403}} = signed(credentials, :head, "/#{private}")
+
+    for result <- [
+          signed(credentials, :get, "/"),
+          TestHTTP.get(presign(credentials, "/", query: [{"x-id", "ListBuckets"}]), retry: false)
+        ] do
+      assert {:ok, %{status: 200, body: body}} = result
+      assert Regex.scan(~r/<Name>([^<]+)<\/Name>/, body, capture: :all_but_first) == [[bucket]]
+      refute body =~ private
+    end
+
+    grant(user.id, ["s3:ListAllMyBuckets"], ["*"])
+    assert {:ok, %{status: 200, body: body}} = signed(credentials, :get, "/")
+    assert body =~ "<Name>#{bucket}</Name>"
+    assert body =~ "<Name>#{private}</Name>"
+    assert {:ok, %{status: 403}} = signed(credentials, :head, "/#{private}")
+  end
+
+  test "filtered discovery applies explicit denies and fails closed without a bucket grant",
+       context do
+    %{user: user, credentials: credentials, bucket: bucket} = context
+    enable_minio_discovery()
+    assert {:ok, %{status: 403}} = signed(credentials, :get, "/")
+    grant(user.id, ["s3:*"], ["arn:aws:s3:::#{bucket}/*"])
+    assert {:ok, %{status: 403}} = signed(credentials, :get, "/")
+
+    other = "private-#{System.unique_integer([:positive])}"
+    :ok = Metadata.create_bucket(other)
+    on_exit(fn -> Metadata.delete_bucket(other) end)
+    grant(user.id, ["s3:ListBucket"], ["arn:ess:::#{bucket}", "arn:aws:s3:::#{other}"])
+    deny = grant(user.id, ["s3:ListBucket"], ["arn:aws:s3:::#{other}"])
+    statement = %{hd(deny.statements) | effect: :deny}
+    {:ok, _} = Policy.update_policy(deny.id, %{statements: [statement]})
+
+    assert {:ok, %{status: 200, body: body}} = signed(credentials, :get, "/")
+    assert body =~ "<Name>#{bucket}</Name>"
+    refute body =~ other
+
+    global_deny = %{statement | actions: ["s3:ListAllMyBuckets"], resources: ["*"]}
+    {:ok, _} = Policy.update_policy(deny.id, %{statements: [global_deny]})
+    assert {:ok, %{status: 403}} = signed(credentials, :get, "/")
+    grant(user.id, ["s3:ListAllMyBuckets"], ["*"])
+    assert {:ok, %{status: 403}} = signed(credentials, :get, "/")
+    :ok = Concord.put("policy:#{deny.id}", %{deny | statements: [:invalid]})
+    assert {:ok, %{status: 403}} = signed(credentials, :get, "/")
+  end
+
   test "independent presigned root listing keeps x-id signed", %{
     user: user,
     credentials: credentials,
@@ -411,6 +471,18 @@ defmodule ExStorageServiceS3.AuthorizationHTTPTest do
         opts
       )
     )
+  end
+
+  defp enable_minio_discovery do
+    previous = Application.fetch_env(:ex_storage_service, :s3_list_buckets_mode)
+    Application.put_env(:ex_storage_service, :s3_list_buckets_mode, :minio)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, mode} -> Application.put_env(:ex_storage_service, :s3_list_buckets_mode, mode)
+        :error -> Application.delete_env(:ex_storage_service, :s3_list_buckets_mode)
+      end
+    end)
   end
 
   defp grant(user_id, actions, resources) do

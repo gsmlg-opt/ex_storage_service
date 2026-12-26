@@ -231,6 +231,10 @@ enforces decoded object size.
 - `ESS_S3_REGION` sets the hosted S3 location and region response headers
   (default `us-east-1`). It does not constrain existing accepted SigV4 region
   scopes or replace per-upstream gateway signing regions.
+- `ESS_S3_LIST_BUCKETS_MODE` defaults to `aws` (global `s3:ListAllMyBuckets`).
+  In `minio` mode, only an implicit absence of that grant can fall back to
+  bucket-ARN `s3:ListBucket` checks. Honor explicit denies and reject empty
+  scoped results. Keep global discovery and direct authorization intact.
 - Preserve existing docstrings (`@doc`) and module docs (`@moduledoc`) unless deliberately refactoring them.
 - Document any new environment variables in both `README.md` and `AGENTS.md`.
 - Appbar build metadata uses the optional build-time variables

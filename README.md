@@ -495,6 +495,7 @@ policy on a gateway bucket, returns `:filesystem_namespace_gateway_unsupported`.
 | `ESS_S3_REGION` | `us-east-1` | Hosted bucket location and region response headers. Native `ess mb` accepts custom signing regions such as `cn-beijing-132` |
 | `ESS_ADMIN_PORT` | `4900` | Admin portal port |
 | `ESS_S3_AUTH_ENABLED` | `false` | Require SigV4 authentication and IAM authorization for S3 requests |
+| `ESS_S3_LIST_BUCKETS_MODE` | `aws` | Use `minio` to allow authenticated bucket-scoped discovery on the S3 service root |
 | `ESS_ADMIN_USER` | `admin` | Root admin username |
 | `ESS_ADMIN_PASSWORD_HASH` | SHA256 of `admin` | Root admin password hash |
 | `ESS_MASTER_KEY` | fixed dev/test key | AES-256 secret encryption key; required in production |
@@ -509,6 +510,21 @@ not the commit date or GitHub release publication time. The Build and Release
 workflows supply these values; the release Git ref is the intended version tag,
 and its SHA identifies the checked-out source before the version-bump commit.
 These values are embedded in the release and do not require Git at runtime.
+
+### Bucket discovery for scoped clients
+
+The default `aws` mode requires `s3:ListAllMyBuckets` for signed `GET /`.
+Set `ESS_S3_LIST_BUCKETS_MODE=minio` on every S3 listener to support clients
+that discover their own buckets without global access. An explicit global
+deny still returns `403 AccessDenied`. A global allow keeps the full listing.
+Otherwise the response includes only existing buckets where the caller has
+`s3:ListBucket` on the bucket ARN. Explicit denies take precedence. If none
+are visible, the request returns `403 AccessDenied`.
+
+For example, `s3:ListBucket` on `arn:aws:s3:::reports` plus `s3:*` on
+`arn:aws:s3:::reports/*` reveals only `reports`. An object wildcard alone
+does not grant discovery. This setting leaves direct bucket and object
+authorization, root access and unauthenticated development mode unchanged.
 
 ### Native two-host mirror
 

@@ -12,13 +12,24 @@ defmodule ExStorageServiceS3.Handlers.Bucket do
   def list_buckets(conn) do
     request_id = request_id(conn)
 
-    case Metadata.list_buckets() do
-      {:ok, buckets} ->
-        body = XML.list_buckets_response(buckets)
-        xml_response(conn, 200, body, request_id)
+    with {:ok, buckets} <- Metadata.list_buckets(),
+         {:ok, visible} <- visible_buckets(conn.assigns[:bucket_filter], buckets) do
+      xml_response(conn, 200, XML.list_buckets_response(visible), request_id)
+    else
+      {:error, :access_denied} ->
+        error_response(conn, "AccessDenied", "Access Denied", "/", request_id)
 
       {:error, reason} ->
         error_response(conn, "InternalError", inspect(reason), "/", request_id)
+    end
+  end
+
+  defp visible_buckets(nil, buckets), do: {:ok, buckets}
+
+  defp visible_buckets(filter, buckets) do
+    case Enum.filter(buckets, &filter.(&1.name)) do
+      [] -> {:error, :access_denied}
+      visible -> {:ok, visible}
     end
   end
 

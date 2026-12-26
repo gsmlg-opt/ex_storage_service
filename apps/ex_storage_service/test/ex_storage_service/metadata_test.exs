@@ -28,6 +28,18 @@ defmodule ExStorageService.MetadataTest do
     end)
   end
 
+  test "bucket discovery crosses indexed pages and excludes unrelated metadata", %{bucket: bucket} do
+    names = for i <- 1..105, do: "#{bucket}-#{i}"
+    on_exit(fn -> Enum.each(names, &Metadata.delete_bucket/1) end)
+    Enum.each(names, fn name -> :ok = Metadata.create_bucket(name) end)
+    put_keys(bucket, ["bucket:unrelated"])
+
+    assert {:ok, buckets} = Metadata.list_buckets()
+    matching = for %{name: name} <- buckets, String.starts_with?(name, "#{bucket}-"), do: name
+    assert matching == Enum.sort(names)
+    refute Enum.any?(buckets, &(&1.name == "unrelated"))
+  end
+
   describe "list_objects with a delimiter" do
     test "collapses keys into common prefixes and lists bare keys", %{bucket: bucket} do
       put_keys(bucket, ["a/1", "a/2", "b/1", "top"])

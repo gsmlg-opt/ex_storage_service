@@ -216,34 +216,63 @@ defmodule ExStorageService.IAM.Policy do
   @spec evaluate(String.t(), String.t(), String.t()) :: :allow | :deny
   def evaluate(user_id, action, resource, opts \\ []) do
     legacy_action = Keyword.get(opts, :legacy_action, action)
-    action = canonical_action(action)
 
-    case get_user_policies(user_id) do
-      {:ok, policies} ->
-        if Enum.all?(policies, &valid_stored_policy?/1) do
-          effects =
-            Enum.flat_map(policies, fn policy ->
-              policy.statements
-              |> Enum.filter(fn statement ->
-                actions = request_actions(policy, statement.effect, action, legacy_action)
+    with {:ok, policies} <- validated_policies(user_id),
+         :allow <- decision(policies, canonical_action(action), legacy_action, resource) do
+      :allow
+    else
+      _ -> :deny
+    end
+  end
 
-                Enum.any?(actions, &actions_match?(statement.actions, &1)) and
-                  resources_match?(statement.resources, resource)
-              end)
-              |> Enum.map(& &1.effect)
-            end)
+  @doc """
+  Resolves service-root discovery from one validated set of attached policies.
+  Only an implicit denial can fall back to per-bucket checks in MinIO mode.
+  """
+  @spec bucket_discovery(String.t(), :aws | :minio) ::
+          :allow | :deny | {:filter, (String.t() -> boolean())}
+  def bucket_discovery(user_id, mode) do
+    with {:ok, policies} <- validated_policies(user_id) do
+      action = "s3:ListAllMyBuckets"
 
-          cond do
-            :deny in effects -> :deny
-            :allow in effects -> :allow
-            true -> :deny
-          end
-        else
-          :deny
-        end
+      case decision(policies, action, action, "arn:aws:s3:::*") do
+        :allow -> :allow
+        :unmatched when mode == :minio -> {:filter, &discoverable?(policies, &1)}
+        _ -> :deny
+      end
+    else
+      _ -> :deny
+    end
+  end
 
-      {:error, _} ->
-        :deny
+  defp discoverable?(policies, bucket) do
+    arn = "arn:aws:s3:::#{bucket}"
+
+    decision(policies, "s3:ListBucket", "s3:ListBucket", arn) == :allow and
+      decision(policies, "s3:ListAllMyBuckets", "s3:ListAllMyBuckets", arn) != :deny
+  end
+
+  defp validated_policies(user_id) do
+    with {:ok, policies} <- get_user_policies(user_id) do
+      if Enum.all?(policies, &valid_stored_policy?/1),
+        do: {:ok, policies},
+        else: {:error, :invalid_policy}
+    end
+  end
+
+  defp decision(policies, action, legacy_action, resource) do
+    effects =
+      for policy <- policies,
+          statement <- policy.statements,
+          actions = request_actions(policy, statement.effect, action, legacy_action),
+          Enum.any?(actions, &actions_match?(statement.actions, &1)),
+          resources_match?(statement.resources, resource),
+          do: statement.effect
+
+    cond do
+      :deny in effects -> :deny
+      :allow in effects -> :allow
+      true -> :unmatched
     end
   end
 

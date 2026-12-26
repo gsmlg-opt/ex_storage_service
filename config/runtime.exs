@@ -12,6 +12,13 @@ data_root =
 s3_auth_enabled_value = System.get_env("ESS_S3_AUTH_ENABLED", "false") |> String.downcase()
 s3_auth_enabled? = s3_auth_enabled_value in ["1", "true", "yes", "on"]
 
+s3_list_buckets_mode =
+  case System.get_env("ESS_S3_LIST_BUCKETS_MODE", "aws") do
+    "aws" -> :aws
+    "minio" -> :minio
+    value -> raise "ESS_S3_LIST_BUCKETS_MODE must be aws or minio, got: #{inspect(value)}"
+  end
+
 parse_boolean = fn variable, default ->
   case System.get_env(variable, default) |> String.downcase() do
     value when value in ["1", "true", "yes", "on"] -> true
@@ -342,6 +349,7 @@ config :ex_storage_service,
       System.get_env("ESS_ADMIN_PORT", if(config_env() == :test, do: "4002", else: "4900"))
     ),
   s3_auth_enabled: s3_auth_enabled?,
+  s3_list_buckets_mode: s3_list_buckets_mode,
   s3_region: System.get_env("ESS_S3_REGION", "us-east-1"),
   root_admin_user: System.get_env("ESS_ADMIN_USER", "admin"),
   root_admin_password_hash: System.get_env("ESS_ADMIN_PASSWORD_HASH", default_admin_hash),
