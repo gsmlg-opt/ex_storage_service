@@ -105,7 +105,8 @@ class MirrorPair:
             ESS_INTERNAL_ADVERTISED_URL=self.internal_endpoint(node),
             ESS_INTERNAL_SECRET=self.internal_secret, ESS_MASTER_KEY=self.master_key,
             ESS_REPLICATION_FACTOR="2", ESS_WRITE_QUORUM="2",
-            ESS_ALLOW_DEGRADED_WRITES="true", ESS_REPAIR_ENABLED="true", ESS_SCRUB_ENABLED="false",
+            ESS_ALLOW_DEGRADED_WRITES="true", ESS_REPAIR_ENABLED="true",
+            ESS_SCRUB_ENABLED=self.env.get("ESS_SCRUB_ENABLED", "false"),
         )
         if self.release_bin:
             release_tmp = tempfile.mkdtemp(prefix="release-tmp-", dir=root)
@@ -263,6 +264,35 @@ def assert_missing(client, bucket, key, **options):
 def put(client, bucket, key, payload):
     response = client.put_object(Bucket=bucket, Key=key, Body=payload)
     return response.get("VersionId")
+
+
+def check_aged_scrubs(pair, clients, bucket, payload):
+    digest = hashlib.sha256(payload).hexdigest()
+    require(pair.control_ok("a", "age-scrub", digest), "could not age the two synthetic replicas")
+    key = "during-scrub"
+    upload = clients[0].create_multipart_upload(Bucket=bucket, Key=key)["UploadId"]
+    bodies = [b"s" * (5 * 1024 * 1024), b"paired multipart"]
+    parts = []
+    for number, (client, body) in enumerate(zip(clients, bodies), start=1):
+        part = client.upload_part(Bucket=bucket, Key=key, UploadId=upload,
+                                  PartNumber=number, Body=body)
+        parts.append({"PartNumber": number, "ETag": part["ETag"]})
+    result = clients[0].complete_multipart_upload(
+        Bucket=bucket, Key=key, UploadId=upload,
+        MultipartUpload={"Parts": parts})
+    require(result.get("ETag", "").strip('"').endswith("-2"), "missing multipart completion result")
+    expected = b"".join(bodies)
+
+    def scrubbed():
+        for node, client in zip(NODE_IDS, clients):
+            require(pair.http_status(node, "/health/ready") == 200, f"{node} lost readiness during scrub")
+            require(get(client, bucket, "resumed") == payload, f"{node} lost the scrubbed object")
+        return pair.control_ok("a", "scrubbed", digest)
+
+    pair.wait("both fenced scrub jobs to complete", scrubbed)
+    for node, client in zip(NODE_IDS, clients):
+        require(get(client, bucket, key) == expected, f"{node} lost multipart bytes")
+    pair.event("aged_scrubs_completed", nodes=NODE_IDS)
 
 
 def check_healthy_write_failure(pair, a, b, bucket):
@@ -508,6 +538,8 @@ def exercise(pair):
             "a lost version history on cold restart")
     assert_missing(b, history, "revision")
     pair.event("cold_restart", nodes=NODE_IDS)
+    if pair.env.get("ESS_SCRUB_ENABLED") == "true":
+        check_aged_scrubs(pair, (a, b), plain, resumed)
 
 
 def main():
@@ -526,6 +558,7 @@ def main():
     pair = MirrorPair(root, args.timeout, release_bin)
     if args.checkpoints:
         pair.env["ESS_MIRROR_CHECKPOINT_ENABLED"] = "true"
+        pair.env["ESS_SCRUB_ENABLED"] = "true"
     pair.event("disposable_roots", path=str(root),
                startup="release" if release_bin else "mix")
 
