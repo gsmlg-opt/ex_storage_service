@@ -38,6 +38,16 @@ defmodule ExStorageService.Cluster.WriteCoordinatorTest do
       end
     end
 
+    def compose_blob(_context, node, descriptor, manifest, opts) do
+      send(opts[:test_pid], {:compose, manifest, opts[:request_id]})
+
+      case opts[:compose_result] do
+        :ok -> {:ok, ack(node, descriptor, opts, node.generation)}
+        :wrong_generation -> {:ok, ack(node, descriptor, opts, node.generation + 1)}
+        error -> {:error, error}
+      end
+    end
+
     def put_blob(_context, node, _source, descriptor, opts) do
       send(
         Keyword.fetch!(opts, :test_pid),
@@ -218,6 +228,43 @@ defmodule ExStorageService.Cluster.WriteCoordinatorTest do
                operation_id: "degraded-op",
                transport_opts: [test_pid: self(), size: byte_size(body), put_result: :fail]
              )
+  end
+
+  @tag :tmp_dir
+  test "mirror composes a prepared multipart replica with verified acknowledgement and bounded PUT fallback",
+       %{tmp_dir: tmp_dir} do
+    context = mirror_context(tmp_dir)
+    manifest = String.duplicate("a", 64)
+
+    ensure = fn result ->
+      {:ok, staged} = LocalCAS.stage("multipart-#{result}", Context.blob_store_options(context))
+
+      WriteCoordinator.ensure_blob(context, staged,
+        placement_records: records(),
+        transport: Transport,
+        transport_opts: [test_pid: self(), multipart_manifest: manifest, compose_result: result],
+        mirror_status: fn ->
+          {:ok, %{leader: node(), armed: true, peer_armed: true, state: :mirrored}}
+        end
+      )
+    end
+
+    assert {:ok, %{achieved_replica_count: 2}} = ensure.(:ok)
+    assert_received {:compose, ^manifest, _}
+    refute_received {:put, _, _, _}
+
+    for unavailable <- [:not_found, :checksum_mismatch] do
+      assert {:ok, %{achieved_replica_count: 2}} = ensure.(unavailable)
+      assert_received {:compose, ^manifest, compose_id}
+      assert_received {:put, "node-b", _, put_id}
+      refute compose_id == put_id
+    end
+
+    for invalid <- [:unauthorized, :wrong_generation] do
+      assert {:error, _} = ensure.(invalid)
+      assert_received {:compose, ^manifest, _}
+      refute_received {:put, _, _, _}
+    end
   end
 
   @tag :tmp_dir

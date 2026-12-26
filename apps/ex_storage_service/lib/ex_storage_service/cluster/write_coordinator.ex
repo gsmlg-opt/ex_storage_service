@@ -231,6 +231,31 @@ defmodule ExStorageService.Cluster.WriteCoordinator do
   end
 
   defp put_remote(context, node, source, descriptor, opts) do
+    transport = transport(opts)
+    manifest = get_in(opts, [:transport_opts, :multipart_manifest])
+
+    if context.config.mode == :mirror and is_binary(manifest) and
+         function_exported?(transport, :compose_blob, 5) do
+      id = RequestId.generate()
+
+      case transport.compose_blob(context, node, descriptor, manifest, transport_opts(opts, id)) do
+        {:ok, %ReplicaAck{} = ack} ->
+          {:ok, {ack, id}}
+
+        {:error, reason} when reason in [:not_found, :checksum_mismatch] ->
+          # Older listeners and peers missing a part still accept a bounded
+          # transfer of the verified whole object, with a fresh request ID.
+          stream_remote(context, node, source, descriptor, opts)
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      stream_remote(context, node, source, descriptor, opts)
+    end
+  end
+
+  defp stream_remote(context, node, source, descriptor, opts) do
     request_id = RequestId.generate()
 
     with {:ok, %ReplicaAck{} = ack} <-

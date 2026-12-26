@@ -623,6 +623,7 @@ defmodule ExStorageServiceS3.MultipartHandlers do
       key,
       ready,
       attributes,
+      transport_opts: [multipart_manifest: prepared.manifest_hash],
       metadata_opts: [
         operation_id: "multipart-complete:#{prepared.upload.upload_id}:#{prepared.content_hash}",
         if_match: List.first(get_req_header(conn, "if-match")),

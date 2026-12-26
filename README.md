@@ -536,6 +536,14 @@ writes using its local disk. During this period new writes have one copy.
 This mode supports hosted buckets. Cloud-cache PUT and copies to cloud-backed
 destinations retain the cluster mode restrictions.
 
+For multipart completion the writer checks each part's SHA-256 as it builds
+the final object. The peer can assemble the same object from its own parts
+using an authenticated manifest request. It reports byte progress with
+private HTTP 102 responses and acknowledges only after verifying the whole
+hash and size and durably committing the bytes. A peer without the recipe or
+usable parts can still receive the verified object by bounded streaming PUT.
+Allow disk space for both parts and the assembled object on each host.
+
 A pair may mix Linux amd64 and arm64 hosts. For x86 NAS models without AVX
 or FMA, including the Synology DS720+, use the multi-architecture image from
 v0.10.1 or later. The web app uses MDEx 0.16 with the `mdex_native` 0.5

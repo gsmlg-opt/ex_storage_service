@@ -52,6 +52,10 @@ defmodule ExStorageService.BlobStore.LocalCAS do
   end
 
   @impl true
+  @doc """
+  Stages bytes with a SHA-256 content address. Set `:compute_etag` to false
+  when composing multipart bytes whose ETag comes from the part digests.
+  """
   def stage(data, opts \\ []) do
     fs = fs(opts)
     path = staging_path(opts)
@@ -65,7 +69,7 @@ defmodule ExStorageService.BlobStore.LocalCAS do
          :ok <- phase(:stage, opts),
          :ok <- tagged(:stage, fs.mkdir_p(Path.dirname(path))),
          {:ok, io} <- tagged(:stage, fs.open(path, [:write, :raw, :binary, :exclusive])) do
-      result = write_staged(io, data, fs, max_size)
+      result = write_staged(io, data, fs, max_size, opts)
       close_result = tagged(:stage, fs.close(io))
 
       case {result, close_result} do
@@ -438,37 +442,48 @@ defmodule ExStorageService.BlobStore.LocalCAS do
     end
   end
 
-  defp write_staged(_io, data, _fs, max_size) when is_binary(data) and byte_size(data) > max_size,
-    do: {:error, {:stage, :entity_too_large}}
+  defp write_staged(_io, data, _fs, max_size, _)
+       when is_binary(data) and byte_size(data) > max_size,
+       do: {:error, {:stage, :entity_too_large}}
 
-  defp write_staged(io, data, fs, _max_size) when is_binary(data) do
+  defp write_staged(io, data, fs, _max_size, opts) when is_binary(data) do
     with :ok <- tagged(:stage, fs.write(io, data)) do
       ExStorageService.Telemetry.staged_bytes(byte_size(data))
-      {:ok, digest_result(:crypto.hash(:sha256, data), :crypto.hash(:md5, data), byte_size(data))}
+      md5 = if Keyword.get(opts, :compute_etag, true), do: :crypto.hash(:md5, data)
+      {:ok, digest_result(:crypto.hash(:sha256, data), md5, byte_size(data))}
     end
   end
 
-  defp write_staged(io, enumerable, fs, max_size) do
+  defp write_staged(io, enumerable, fs, max_size, opts) do
+    progress = Keyword.get(opts, :on_stage_progress)
+
     try do
       enumerable
       |> Enum.reduce_while(
-        {:crypto.hash_init(:sha256), :crypto.hash_init(:md5), 0},
-        fn chunk, digests ->
+        initial_digests(Keyword.get(opts, :compute_etag, true)),
+        fn chunk, {_, _, previous} = digests ->
           case write_reader_chunk(io, chunk, digests, max_size, fs) do
-            {:ok, next} -> {:cont, next}
-            {:error, :entity_too_large} -> {:halt, {:error, {:stage, :entity_too_large}}}
-            {:error, _} = error -> {:halt, error}
+            {:ok, {_, _, written} = next} ->
+              if progress, do: progress.(previous, written)
+              {:cont, next}
+
+            {:error, :entity_too_large} ->
+              {:halt, {:error, {:stage, :entity_too_large}}}
+
+            {:error, _} = error ->
+              {:halt, error}
           end
         end
       )
       |> case do
-        {sha, md5, size} ->
-          {:ok, digest_result(:crypto.hash_final(sha), :crypto.hash_final(md5), size)}
+        {_, _, _} = digests ->
+          {:ok, digest_result_from_contexts(digests)}
 
         {:error, _} = error ->
           error
       end
     rescue
+      error in Source.RequestBodyError -> {:error, {:stage, error.reason}}
       error -> {:error, {:stage, Exception.message(error)}}
     catch
       {:error, reason} -> {:error, {:stage, reason}}
@@ -525,7 +540,9 @@ defmodule ExStorageService.BlobStore.LocalCAS do
         case fs.write(io, chunk) do
           :ok ->
             ExStorageService.Telemetry.staged_bytes(byte_size(chunk))
-            {:ok, {:crypto.hash_update(sha, chunk), :crypto.hash_update(md5, chunk), next_size}}
+
+            {:ok,
+             {:crypto.hash_update(sha, chunk), md5 && :crypto.hash_update(md5, chunk), next_size}}
 
           {:error, reason} ->
             {:error, {:stage, reason}}
@@ -560,17 +577,17 @@ defmodule ExStorageService.BlobStore.LocalCAS do
     {:error, reason, state}
   end
 
-  defp initial_digests,
-    do: {:crypto.hash_init(:sha256), :crypto.hash_init(:md5), 0}
+  defp initial_digests(compute_etag \\ true),
+    do: {:crypto.hash_init(:sha256), if(compute_etag, do: :crypto.hash_init(:md5)), 0}
 
   defp digest_result_from_contexts({sha, md5, size}) do
-    digest_result(:crypto.hash_final(sha), :crypto.hash_final(md5), size)
+    digest_result(:crypto.hash_final(sha), md5 && :crypto.hash_final(md5), size)
   end
 
   defp digest_result(sha, md5, size) do
     {
       Base.encode16(sha, case: :lower),
-      Base.encode16(md5, case: :lower),
+      md5 && Base.encode16(md5, case: :lower),
       size
     }
   end

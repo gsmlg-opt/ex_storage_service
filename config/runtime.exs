@@ -382,6 +382,7 @@ config :ex_storage_service_web, enabled: web_enabled? and node_role == :data
 
 config :ex_storage_service_cluster,
   enabled: internal_transport_enabled?,
+  allow_compose: mode == :mirror,
   repair_corrupt_blob: mode == :mirror,
   bind: internal_bind,
   port: internal_port,

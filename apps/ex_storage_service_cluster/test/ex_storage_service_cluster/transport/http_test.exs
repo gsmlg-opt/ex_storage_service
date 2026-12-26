@@ -3,6 +3,7 @@ defmodule ExStorageServiceCluster.Transport.HTTPTest do
 
   alias ExStorageService.BlobStore.{LocalCAS, Source}
   alias ExStorageService.Cluster.{BlobDescriptor, ReplicaAck}
+  alias ExStorageService.Storage.Manifest
   alias ExStorageService.{Context, InstanceConfig}
   alias ExStorageServiceCluster.{InternalAuth, Router}
   alias ExStorageServiceCluster.Transport.HTTP
@@ -155,6 +156,125 @@ defmodule ExStorageServiceCluster.Transport.HTTPTest do
                Source.stream(["x"], 1),
                descriptor(hash, 1),
                secret: @secret
+             )
+  end
+
+  @tag :tmp_dir
+  test "signed mirror composition requires local parts and authenticates the manifest and result",
+       %{tmp_dir: tmp_dir} do
+    %{url: url, context: context, router_opts: opts, port: port} =
+      start_transport(tmp_dir, allow_compose: true)
+
+    store = opts[:blob_store_opts]
+    data = ["first-#{System.unique_integer()}", "last"]
+
+    parts =
+      for {bytes, number} <- Enum.with_index(data, 1) do
+        {:ok, staged} = LocalCAS.stage(bytes, store)
+        {:ok, blob} = LocalCAS.commit(staged, store)
+        %{number: number, hash: blob.hash, size: blob.size, etag: blob.etag}
+      end
+
+    bytes = IO.iodata_to_binary(data)
+    hash = sha256(bytes)
+    size = byte_size(bytes)
+    {:ok, manifest} = Manifest.create_manifest(parts, size, "composite-2")
+    on_exit(fn -> Concord.delete("manifest:sha256:#{manifest}") end)
+    path = "/internal/v1/blobs/#{hash}/compose/#{manifest}"
+
+    headers = [
+      {"content-length", "0"} | InternalAuth.sign(:post, hash, size, @secret, path: path)
+    ]
+
+    altered = String.replace(path, manifest, sha256("different"))
+    assert wire_request(port, "POST", altered, headers) =~ "HTTP/1.1 401"
+    assert wire_request(port, "POST", path, [{"content-length", "0"}]) =~ "HTTP/1.1 401"
+    assert {:error, :not_found} = LocalCAS.stat(hash, store)
+
+    wrong_hash = sha256("wrong")
+
+    assert {:error, :checksum_mismatch} =
+             HTTP.compose_blob(context, url, descriptor(wrong_hash, size), manifest, [])
+
+    assert {:error, :not_found} = LocalCAS.stat(wrong_hash, store)
+
+    assert {:error, :not_found} =
+             HTTP.compose_blob(context, url, descriptor(hash, size), sha256("missing"), [])
+
+    assert {:error, :checksum_mismatch} =
+             HTTP.compose_blob(context, url, descriptor(hash, size + 1), manifest, [])
+
+    assert upload_files(opts) == []
+
+    assert wire_request(port, "POST", path, headers) =~ "HTTP/1.1 200"
+    assert wire_request(port, "POST", path, headers) =~ "HTTP/1.1 401"
+    assert File.read!(LocalCAS.blob_path(hash, store)) == bytes
+
+    assert {:ok,
+            %ReplicaAck{hash: ^hash, size: ^size, node_generation: 11, node_id: "data-target"}} =
+             HTTP.compose_blob(context, url, descriptor(hash, size), manifest, [])
+
+    :ok = LocalCAS.delete(hash, store)
+    File.write!(LocalCAS.blob_path(List.last(parts).hash, store), "oops")
+
+    assert {:error, :checksum_mismatch} =
+             HTTP.compose_blob(context, url, descriptor(hash, size), manifest, [])
+
+    :ok = LocalCAS.delete(List.last(parts).hash, store)
+
+    assert {:error, :not_found} =
+             HTTP.compose_blob(context, url, descriptor(hash, size), manifest, [])
+
+    assert {:error, :not_found} = LocalCAS.stat(hash, store)
+    assert upload_files(opts) == []
+  end
+
+  @tag :tmp_dir
+  test "slow replica composition can report progress before the final verified ack",
+       %{tmp_dir: tmp_dir} do
+    %{context: context, url: url, router_opts: opts, port: port} =
+      start_transport(tmp_dir, allow_compose: true, max_blob_size: 68 * 1024 * 1024)
+
+    store = opts[:blob_store_opts]
+    part = :binary.copy(<<73>>, 4 * 1024 * 1024)
+    {:ok, staged} = LocalCAS.stage(part, store)
+    {:ok, blob} = LocalCAS.commit(staged, store)
+    parts = for n <- 1..17, do: %{number: n, hash: blob.hash, size: blob.size, etag: blob.etag}
+    size = blob.size * length(parts)
+    hash = :crypto.hash(:sha256, List.duplicate(part, 17)) |> Base.encode16(case: :lower)
+    {:ok, manifest} = Manifest.create_manifest(parts, size, "composite-17")
+    on_exit(fn -> Concord.delete("manifest:sha256:#{manifest}") end)
+    path = "/internal/v1/blobs/#{hash}/compose/#{manifest}"
+
+    headers = [
+      {"content-length", "0"} | InternalAuth.sign(:post, hash, size, @secret, path: path)
+    ]
+
+    too_large = [
+      {"content-length", "0"} | InternalAuth.sign(:post, hash, size + 1, @secret, path: path)
+    ]
+
+    assert wire_request(port, "POST", path, too_large) =~ "HTTP/1.1 413"
+    response = wire_request(port, "POST", path, headers)
+    assert response =~ ~r/HTTP\/1\.1 102 .*HTTP\/1\.1 200 /s
+    assert :ok = LocalCAS.verify(hash, store)
+    :ok = LocalCAS.delete(hash, store)
+
+    assert {:ok, %ReplicaAck{hash: ^hash, size: ^size}} =
+             HTTP.compose_blob(context, url, descriptor(hash, size), manifest, [])
+  end
+
+  @tag :tmp_dir
+  test "composition is unavailable on a standard cluster listener", %{tmp_dir: tmp_dir} do
+    %{url: url, context: context} = start_transport(tmp_dir)
+
+    assert {:error, :not_found} =
+             HTTP.compose_blob(
+               context,
+               url,
+               descriptor(sha256("body"), 4),
+               sha256("manifest"),
+               []
              )
   end
 

@@ -5,6 +5,7 @@ defmodule ExStorageServiceCluster.BlobHandler do
 
   alias ExStorageService.BlobStore.LocalCAS
   alias ExStorageService.Cluster.{MirrorMaintenance, ReplicaAck}
+  alias ExStorageService.Storage.Multipart
   alias ExStorageServiceCluster.InternalAuth
 
   @read_length 262_144
@@ -28,6 +29,57 @@ defmodule ExStorageServiceCluster.BlobHandler do
       end
 
     emit_stop(:put_blob, started_at, conn, Map.get(conn.private, :ess_blob_bytes, 0), hash)
+  end
+
+  def compose(conn, hash, manifest, opts) do
+    started_at = System.monotonic_time()
+    maximum = Keyword.fetch!(opts, :max_blob_size)
+
+    conn =
+      with :ok <- LocalCAS.validate_hash(hash),
+           :ok <- LocalCAS.validate_hash(manifest),
+           ["0"] <- get_req_header(conn, "content-length"),
+           [] <- get_req_header(conn, "transfer-encoding"),
+           {:ok, size} <- request_integer_header(conn, "x-ess-blob-size"),
+           {:ok, claims} <- authenticate(conn, hash, size, opts) do
+        if size > maximum do
+          error(conn, 413, "blob too large", claims.request_id)
+        else
+          compose_parts(conn, hash, size, manifest, claims, opts)
+        end
+      else
+        {:error, :invalid_hash} -> error(conn, 400, "invalid hash")
+        {:error, _} -> error(conn, 401, "unauthorized")
+        _ -> error(conn, 400, "expected empty body")
+      end
+
+    emit_stop(:compose_blob, started_at, conn, 0, hash)
+  end
+
+  defp compose_parts(conn, hash, size, manifest, claims, opts) do
+    # The private HTTP/1 client allows 16 informational responses. Signal
+    # actual disk progress without acknowledging or extending a stalled write.
+    stride = max(64 * 1024 * 1024, div(size + 15, 16))
+
+    progress = fn previous, written ->
+      if div(previous, stride) != div(written, stride), do: inform(conn, 102)
+    end
+
+    store = Keyword.put(blob_store_opts(opts), :on_stage_progress, progress)
+
+    case Multipart.stage_replica(manifest, size, store) do
+      {:ok, staged} ->
+        validate_and_commit(conn, staged, hash, size, claims, opts)
+
+      {:error, :not_found} ->
+        error(conn, 404, "manifest or part unavailable", claims.request_id)
+
+      {:error, reason} when reason in [:invalid_manifest, :invalid_hash, :checksum_mismatch] ->
+        error(conn, 422, "invalid multipart replica", claims.request_id)
+
+      {:error, _} ->
+        error(conn, 500, "composition failed", claims.request_id)
+    end
   end
 
   def head(conn, hash, opts) do
@@ -442,7 +494,7 @@ defmodule ExStorageServiceCluster.BlobHandler do
   defp request_header(conn, name) do
     case get_req_header(conn, name) do
       [value] when value != "" -> {:ok, value}
-      _other -> {:error, :invalid_cleanup_fence}
+      _other -> {:error, :invalid_header}
     end
   end
 
@@ -451,7 +503,7 @@ defmodule ExStorageServiceCluster.BlobHandler do
          {integer, ""} when integer >= 0 <- Integer.parse(value) do
       {:ok, integer}
     else
-      _other -> {:error, :invalid_cleanup_fence}
+      _other -> {:error, :invalid_header}
     end
   end
 

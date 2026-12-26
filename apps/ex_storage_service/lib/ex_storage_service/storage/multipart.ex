@@ -864,26 +864,65 @@ defmodule ExStorageService.Storage.Multipart do
     end
   end
 
+  @doc """
+  Stages a mirror replica using only local parts of the authenticated manifest.
+  The receiver must check the final SHA-256 and size before committing it.
+  """
+  def stage_replica(manifest_hash, size, opts) do
+    with {:ok, parts} <- Manifest.verified_parts(manifest_hash, size),
+         {:ok, sources} <- local_part_sources(parts, opts) do
+      stage_parts(sources, size, opts)
+    end
+  end
+
+  defp local_part_sources(parts, opts) do
+    Enum.reduce_while(parts, {:ok, []}, fn part, {:ok, acc} ->
+      case LocalCAS.open(part.hash, nil, opts) do
+        {:ok, {:file, _, _, size} = source} when size == part.size ->
+          {:cont, {:ok, [source | acc]}}
+
+        {:ok, _} ->
+          {:halt, {:error, :checksum_mismatch}}
+
+        {:error, _} = error ->
+          {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, sources} -> {:ok, Enum.reverse(sources)}
+      error -> error
+    end
+  end
+
+  defp stage_parts(streams, size, opts) do
+    source =
+      Source.stateful_stream(
+        fn initial, reducer ->
+          Enum.reduce_while(streams, {:ok, initial}, fn source, {:ok, state} ->
+            case Source.reduce(source, state, reducer) do
+              {:ok, next} -> {:cont, {:ok, next}}
+              {:error, _, _} = error -> {:halt, error}
+            end
+          end)
+        end,
+        size
+      )
+
+    case LocalCAS.stage(
+           Source.request_body(source),
+           Keyword.merge(opts, max_size: size, compute_etag: false)
+         ) do
+      {:error, {:stage, :checksum_mismatch}} -> {:error, :checksum_mismatch}
+      result -> result
+    end
+  end
+
   # Streams each CAS part blob through LocalCAS, then records the manifest.
   defp concatenate_parts(bucket, part_records) do
+    size = Enum.reduce(part_records, 0, &(&1.size + &2))
+
     with {:ok, streams} <- part_streams(bucket, part_records),
-         source =
-           Source.stateful_stream(
-             fn initial, reducer ->
-               Enum.reduce_while(streams, {:ok, initial}, fn source, {:ok, state} ->
-                 case Source.reduce(source, state, reducer) do
-                   {:ok, next} -> {:cont, {:ok, next}}
-                   {:error, _, _} = error -> {:halt, error}
-                 end
-               end)
-             end,
-             Enum.reduce(part_records, 0, &(&1.size + &2))
-           ),
-         {:ok, staged} <-
-           LocalCAS.stage(
-             Source.request_body(source),
-             Keyword.put(blob_store_opts(), :max_size, Source.content_length(source))
-           ) do
+         {:ok, staged} <- stage_parts(streams, size, blob_store_opts()) do
       case LocalCAS.commit(staged, blob_store_opts()) do
         {:ok, ready} ->
           finish_concatenation(ready, part_records)
@@ -902,7 +941,7 @@ defmodule ExStorageService.Storage.Multipart do
              bucket: bucket
            ) do
         {:ok, source} ->
-          {:cont, {:ok, [source | streams]}}
+          {:cont, {:ok, [verified_source(source, record.hash) | streams]}}
 
         {:error, reason} ->
           {:halt, {:error, {:multipart_part_unavailable, record.part_number, reason}}}
@@ -912,6 +951,34 @@ defmodule ExStorageService.Storage.Multipart do
       {:ok, streams} -> {:ok, Enum.reverse(streams)}
       {:error, _reason} = error -> error
     end
+  end
+
+  # The sender determines the final content address. Check each part while
+  # consuming it so that a damaged local copy cannot define that address and
+  # subsequently replace good bytes via a whole-object transfer.
+  defp verified_source(source, expected_hash) do
+    Source.stateful_stream(
+      fn initial, reducer ->
+        result =
+          Source.reduce(source, {initial, :crypto.hash_init(:sha256)}, fn chunk, {state, sha} ->
+            case reducer.(chunk, state) do
+              {:cont, next} -> {:cont, {next, :crypto.hash_update(sha, chunk)}}
+              {:halt, reason, next} -> {:halt, reason, {next, sha}}
+            end
+          end)
+
+        case result do
+          {:ok, {state, sha}} ->
+            if Base.encode16(:crypto.hash_final(sha), case: :lower) == expected_hash,
+              do: {:ok, state},
+              else: {:error, :checksum_mismatch, state}
+
+          {:error, reason, {state, _}} ->
+            {:error, reason, state}
+        end
+      end,
+      Source.content_length(source)
+    )
   end
 
   defp finish_concatenation(ready, part_records) do

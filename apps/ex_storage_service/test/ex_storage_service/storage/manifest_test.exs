@@ -37,4 +37,26 @@ defmodule ExStorageService.Storage.ManifestTest do
 
     assert {:error, :not_found} = Manifest.get_manifest(missing)
   end
+
+  test "mirror recipes bind the ordered parts and size to the canonical manifest hash" do
+    [last, first] = parts()
+    size = first.size + last.size
+    {:ok, hash} = Manifest.create_manifest(parts(), size, "check-2")
+    on_exit(fn -> Concord.delete("manifest:sha256:#{hash}") end)
+    {:ok, record} = Manifest.get_manifest(hash)
+    assert {:ok, [^first, ^last]} = Manifest.verified_parts(hash, size)
+    assert {:error, :invalid_manifest} = Manifest.verified_parts(hash, size + 1)
+
+    for bad <- [
+          %{record | parts: [last, first]},
+          %{record | parts: []},
+          %{record | parts: [first, %{last | size: 123}]},
+          %{record | parts: [first, %{last | hash: String.duplicate("f", 64)}]},
+          %{record | format: "unknown"},
+          %{record | etag: "other"}
+        ] do
+      :ok = Concord.put("manifest:sha256:#{hash}", bad)
+      assert {:error, :invalid_manifest} = Manifest.verified_parts(hash, size)
+    end
+  end
 end

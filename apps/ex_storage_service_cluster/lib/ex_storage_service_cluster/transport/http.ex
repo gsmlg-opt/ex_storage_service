@@ -9,7 +9,7 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
 
   @behaviour ExStorageService.Cluster.Transport
 
-  alias ExStorageService.BlobStore.{Source, StagedBlob}
+  alias ExStorageService.BlobStore.{LocalCAS, Source, StagedBlob}
   alias ExStorageService.Cluster.{BlobDescriptor, ReplicaAck}
   alias ExStorageService.HTTPClient
   alias ExStorageServiceCluster.InternalAuth
@@ -46,6 +46,41 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
         emit_stop(:put_blob, started_at, 0, node, descriptor.hash, reason)
         error
     end
+  end
+
+  @impl true
+  def compose_blob(context, node, %BlobDescriptor{} = descriptor, manifest, opts) do
+    started_at = System.monotonic_time()
+    path = blob_path(descriptor.hash) <> "/compose/" <> manifest
+    request_id = Keyword.get_lazy(opts, :request_id, &request_id/0)
+
+    result =
+      with :ok <- LocalCAS.validate_hash(manifest),
+           {:ok, headers} <-
+             signed_headers(:post, descriptor.hash, descriptor.size, context, opts,
+               path: path,
+               request_id: request_id
+             ),
+           {:ok, response} <-
+             request(node, path, upload_options(context, opts),
+               method: :post,
+               headers: [{"content-length", "0"} | headers],
+               body: ""
+             ),
+           {:ok, ack} <- decode_ack(response, descriptor, request_id) do
+        if header(response, "x-ess-request-id") == {:ok, request_id},
+          do: {:ok, ack},
+          else: {:error, :invalid_replica_ack}
+      end
+
+    outcome =
+      case result do
+        {:ok, _} -> :ok
+        {:error, reason} -> reason
+      end
+
+    emit_stop(:compose_blob, started_at, 0, node, descriptor.hash, outcome)
+    result
   end
 
   @impl true

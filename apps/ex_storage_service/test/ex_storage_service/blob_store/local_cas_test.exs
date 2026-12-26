@@ -125,6 +125,23 @@ defmodule ExStorageService.BlobStore.LocalCASTest do
   end
 
   @tag :tmp_dir
+  test "multipart staging can omit a whole-object ETag while retaining SHA-256 and the size bound",
+       %{tmp_dir: tmp_dir} do
+    opts = blob_opts(tmp_dir, compute_etag: false, max_size: 8)
+    expected = sha256("onetwoth")
+
+    for body <- ["onetwoth", ["one", "two", "th"]] do
+      assert {:ok, %StagedBlob{hash: ^expected, size: 8, etag: nil} = staged} =
+               LocalCAS.stage(body, opts)
+
+      assert {:ok, %{hash: ^expected}} = LocalCAS.commit(staged, opts)
+      assert :ok = LocalCAS.verify(expected, opts)
+    end
+
+    assert {:error, {:stage, :entity_too_large}} = LocalCAS.stage(["one", "two", "three"], opts)
+  end
+
+  @tag :tmp_dir
   test "stage, commit, stat, open, discard, and delete preserve source shapes", %{
     tmp_dir: tmp_dir
   } do

@@ -29,6 +29,14 @@ defmodule ExStorageServiceCluster.Router do
     BlobHandler.put(conn, sha256, opts)
   end
 
+  post "/internal/v1/blobs/:sha256/compose/:manifest" do
+    opts = router_options(conn)
+
+    if opts[:allow_compose],
+      do: BlobHandler.compose(conn, sha256, manifest, opts),
+      else: Plug.Conn.send_resp(conn, 404, "not found")
+  end
+
   head "/internal/v1/blobs/:sha256" do
     BlobHandler.head(conn, sha256, router_options(conn))
   end

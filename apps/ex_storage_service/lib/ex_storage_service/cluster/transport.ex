@@ -8,6 +8,8 @@ defmodule ExStorageService.Cluster.Transport do
 
   An upload with `:repair` set to `true` may replace a corrupt representation
   only after verifying the complete replacement's content hash and size.
+  A mirror transport may assemble a replica from locally stored parts. It
+  must verify the final hash and size before acknowledging publication.
   """
 
   alias ExStorageService.BlobStore.{Source, StagedBlob}
@@ -22,6 +24,9 @@ defmodule ExStorageService.Cluster.Transport do
 
   @callback put_blob(Context.t(), node_ref(), staged_source(), BlobDescriptor.t(), options()) ::
               {:ok, ReplicaAck.t()} | {:error, term()}
+  @callback compose_blob(Context.t(), node_ref(), BlobDescriptor.t(), String.t(), options()) ::
+              {:ok, ReplicaAck.t()} | {:error, term()}
+  @optional_callbacks compose_blob: 5
   @callback head_blob(Context.t(), node_ref(), String.t(), options()) ::
               {:ok, blob_info()} | {:error, term()}
   @callback open_blob(Context.t(), node_ref(), String.t(), range(), options()) ::

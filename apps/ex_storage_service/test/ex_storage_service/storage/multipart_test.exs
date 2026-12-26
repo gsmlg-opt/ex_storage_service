@@ -190,6 +190,29 @@ defmodule ExStorageService.Storage.MultipartTest do
              Multipart.complete_upload(bucket, upload_id, [{1, etag1}, {2, "bogus"}])
   end
 
+  test "completion cannot publish a new hash from a silently corrupted source part", %{
+    bucket: bucket,
+    upload_id: upload_id
+  } do
+    bytes = "original-#{upload_id}"
+    bad = "modified-#{upload_id}"
+    assert byte_size(bytes) == byte_size(bad)
+    {:ok, etag} = Multipart.store_part(bucket, upload_id, 1, bytes)
+    {:ok, [%{hash: hash}]} = Multipart.list_parts(bucket, upload_id)
+    path = CAS.blob_path(hash)
+    File.write!(path, bad)
+    on_exit(fn -> File.rm(path) end)
+
+    assert {:error, :checksum_mismatch} =
+             Multipart.prepare_complete_upload(bucket, upload_id, [{1, etag}])
+
+    refute File.exists?(CAS.blob_path(Base.encode16(:crypto.hash(:sha256, bad), case: :lower)))
+    File.write!(path, bytes)
+
+    assert {:ok, %{content_hash: ^hash}} =
+             Multipart.prepare_complete_upload(bucket, upload_id, [{1, etag}])
+  end
+
   test "metadata failure leaves the prepared blob orphaned and upload retryable", %{
     bucket: bucket,
     upload_id: upload_id
