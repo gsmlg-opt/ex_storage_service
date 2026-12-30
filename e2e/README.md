@@ -107,8 +107,10 @@ the lane remains blocked and a failed prerequisite compile stops its workloads.
 The index scale entry point refuses the reproduced Concord 3.1.4 blockers
 [#101](https://github.com/gsmlg-dev/concord/issues/101) and
 [#102](https://github.com/gsmlg-dev/concord/issues/102) before expensive fixtures.
-Use the smaller `index_setup_probe.exs` and `index_upstream_probe.exs` diagnostics
-to validate a released upstream repair before admitting another full scale run.
+Use both modes of `index_concord316_probe.exs` (`minimal` and `production`) on
+fresh roots to check a new release before updating the reviewed source and
+package checksums in `index_dependency_preflight.py`. The older
+`index_upstream_probe.exs` reproduces a historical defect.
 `ESS_INDEX_PROGRESS` selects bounded JSONL diagnostic progress;
 `ESS_INDEX_SOURCE_SHA256` and `ESS_INDEX_SOURCE_HEAD` record its source identity.
 Roots, containers, processes and credentials belong to disposable harnesses.
@@ -304,6 +306,49 @@ allows one S3 writer, and checks that multipart GC on the other process leaves
 its metadata journal unchanged. JSON Lines on stdout record the lifecycle.
 The runner stops its processes and retains their isolated data and logs at the
 path in the first receipt.
+
+### Mirror catalog regression
+
+Use `--checkpoints --catalog-backend disk` or `--checkpoints --catalog-backend ordered`
+to verify the selected catalog through partition, checkpoint transfer and cold
+recovery. Omitting both flags preserves the existing release test. Keep these
+disposable roots and logs private.
+
+On Linux, the following commands require a delegated cgroup v2 parent with
+the memory controller enabled for descendants and the caller in a separate
+child leaf. See [the compatibility workflow](../.github/workflows/mirror-catalog.yml)
+for an isolated systemd example. Use a local disk for temporary storage.
+Both runners place each ESS VM in its own 768 MiB cgroup with swap disabled.
+The clients, control VMs and epmd run outside both limits. They verify the
+limits and report peaks and OOM events before removing their leaf groups.
+The catalog runner samples anonymous and file memory at four boundaries.
+These samples do not measure the composition of the peak.
+
+```bash
+python3 e2e/run_mirror_acceptance.py --checkpoints --catalog-backend disk --cgroup-parent "$parent"
+python3 e2e/run_mirror_catalog.py --cgroup-parent "$parent"
+```
+
+The second command creates a new pair and removes its own temporary roots.
+It changes from maps to ordered to disk with both peers stopped, checks
+a committed write after each checkpoint and reuses the same roots with
+bootstrap off. All three stages use the same Concord release.
+The default 5,500 small objects exercise more catalog rows than the first
+4,766-object run. Compare `checkpoint.rows` with the 53,529 rows at the
+earlier interruption in [#37](https://github.com/gsmlg-opt/ex_storage_service/issues/37).
+The two hosted jobs use separate native amd64 and arm64 pairs. They do
+not test a mixed-architecture pair. `--objects` accepts smaller local fixtures.
+It uses 16 buckets, distinct 4 KiB fixtures, 32 fenced scrubs, a 66-part
+upload with two concurrent 16 MiB parts and a cold read of every object
+from each peer. Completion requires a parsed success document, exact ETag,
+two matching HEADs, empty upload lists and streamed SHA-256 readbacks.
+Watch paired readiness and signed requests separately. Gaoxy budget rejection
+counters are sampled before shutdown and again after restart. A rejection
+counter alone cannot identify a particular HTTP failure.
+
+This is an isolated correctness regression. It does not qualify NAS performance,
+the original size distribution, the 4,136-job scrub or the full 28,584-object
+migration. Run those separately on disposable copies on the target hardware.
 
 ## Three-node active-active run
 

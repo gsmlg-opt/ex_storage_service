@@ -25,6 +25,8 @@ from mirror_admin import check_admin_portals, open_mirror_status, wait_for_mirro
 
 
 NODE_IDS = ("a", "b")
+CATALOG_BACKENDS = ("maps", "ordered", "disk")
+NODE_LIMIT = 768 * 1024 * 1024
 CONTROL = Path(__file__).resolve().parent / "scripts" / "mirror_e2e_control.exs"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -34,11 +36,31 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+def memory_limits(group):
+    limit = (group / "memory.max").read_text().strip()
+    swap = (group / "memory.swap.max").read_text().strip()
+    require((limit, swap) == (str(NODE_LIMIT), "0"), "expected 768 MiB and no swap per peer")
+    return {"memory_max": int(limit), "swap_max": int(swap)}
+
+
+def memory_receipt(group):
+    events = dict(line.split() for line in (group / "memory.events").read_text().splitlines())
+    return dict(memory_limits(group), peak=int((group / "memory.peak").read_text()),
+                oom=int(events["oom"]), oom_kill=int(events["oom_kill"]))
+
+
 class MirrorPair:
-    def __init__(self, root, timeout, release_bin=None):
+    def __init__(self, root, timeout, release_bin=None, *, checkpoints=False, catalog_backend=None,
+                 cgroup_parent=None):
+        require(catalog_backend is None or catalog_backend in CATALOG_BACKENDS, "unknown catalog backend")
+        require(checkpoints or catalog_backend in (None, "maps"), "catalog backend requires checkpoints")
         self.root = root
         self.timeout = timeout
         self.release_bin = release_bin
+        self.catalog_backend = catalog_backend
+        self.cgroup_parent = cgroup_parent
+        self.groups = {}
+        self.epmd = None
         self.run_id = secrets.token_hex(6)
         self.names = {node: f"ess_mirror_{self.run_id}_{node}@127.0.0.1" for node in NODE_IDS}
         self.ports = {
@@ -60,6 +82,39 @@ class MirrorPair:
         }
         self.env.update(MIX_ENV="prod", PAGER="cat")
         self.env.setdefault("ERL_FLAGS", "+S 4:4 +SDcpu 2 +SDio 2")
+        if checkpoints:
+            self.env.update(ESS_MIRROR_CHECKPOINT_ENABLED="true", ESS_SCRUB_ENABLED="true")
+        if catalog_backend:
+            self.env["ESS_MIRROR_CATALOG_BACKEND"] = catalog_backend
+
+    def start_epmd(self):
+        # Keep the controller and shared epmd outside both disposable leaves.
+        port = str(free_port())
+        self.env["ERL_EPMD_PORT"] = port
+        self.env["ERL_FLAGS"] += " -start_epmd false"
+        self.epmd = subprocess.Popen(["epmd", "-address", "127.0.0.1", "-port", port],
+                                     stdin=subprocess.DEVNULL)
+
+        def running():
+            require(self.epmd.poll() is None, "isolated epmd exited")
+            return subprocess.run(["epmd", "-port", port, "-names"],
+                                  capture_output=True, timeout=5).returncode == 0
+
+        self.wait("isolated epmd", running)
+
+    def limited_command(self, node, command):
+        if node not in self.groups:
+            group = self.cgroup_parent / f"ess-{self.run_id}-{node}"
+            group.mkdir()
+            self.groups[node] = group
+            (group / "memory.max").write_text(str(NODE_LIMIT))
+            (group / "memory.swap.max").write_text("0")
+        group = self.groups[node]
+        memory_limits(group)
+        # Join before launching the VM. exec keeps the process-group leader
+        # and the exact signal return code checked by the crash scenarios.
+        return ["sh", "-ec", 'echo "$$" > "$1/cgroup.procs"; shift; exec "$@"',
+                "join-ess-peer", str(group), *command]
 
     def endpoint(self, node):
         return f"http://127.0.0.1:{self.ports[node]['s3']}"
@@ -70,19 +125,25 @@ class MirrorPair:
     def admin_endpoint(self, node):
         return f"http://127.0.0.1:{self.ports[node]['admin']}"
 
-    def client(self, node):
+    def client(self, node, **options):
         return boto3.client(
             "s3", endpoint_url=self.endpoint(node), region_name="us-east-1",
             aws_access_key_id=self.access_key, aws_secret_access_key=self.secret_key,
             config=Config(
                 signature_version="s3v4", s3={"addressing_style": "path"},
                 retries={"total_max_attempts": 1}, connect_timeout=2, read_timeout=30,
-                proxies={},
+                proxies={}, **options,
             ),
         )
 
     def start(self, node, bootstrap=False):
         require(node not in self.processes, f"{node} is already running")
+        if self.cgroup_parent is not None and self.epmd is None:
+            self.cgroup_parent = self.cgroup_parent.resolve(strict=True)
+            require(self.cgroup_parent.is_relative_to("/sys/fs/cgroup") and
+                    "memory" in (self.cgroup_parent / "cgroup.subtree_control").read_text().split(),
+                    "a delegated cgroup v2 parent with memory enabled is required")
+            self.start_epmd()
         root = self.root / node
         root.mkdir(exist_ok=True)
         members = ",".join(f"{member}={self.names[member]}" for member in NODE_IDS)
@@ -119,6 +180,8 @@ class MirrorPair:
         else:
             command = ["elixir", "--name", self.names[node], "--cookie", self.cookie,
                        "-S", "mix", "phx.server", "--no-compile"]
+        if self.cgroup_parent is not None:
+            command = self.limited_command(node, command)
 
         with (self.root / f"{node}.log").open("a", encoding="utf-8") as log:
             print(f"Starting {node}, bootstrap={bootstrap}", file=log, flush=True)
@@ -151,9 +214,23 @@ class MirrorPair:
     def close(self):
         for node in reversed(tuple(self.processes)):
             self.stop(node)
+        if self.epmd is not None:
+            self.epmd.terminate()
+            self.epmd.wait(timeout=5)
         # Config provider output may contain generated credentials.
         for path in self.release_tmp_dirs:
             shutil.rmtree(path)
+        receipts = []
+        for node, group in self.groups.items():
+            try:
+                self.wait(f"{node} cgroup to empty", lambda: not (group / "cgroup.procs").read_text())
+                receipt = memory_receipt(group)
+                self.event("memory", node=node, **receipt)
+                receipts.append(receipt)
+            finally:
+                group.rmdir()
+        require(all(r["peak"] > 0 and r["oom"] == r["oom_kill"] == 0 for r in receipts),
+                "missing memory evidence or OOM during the mirror run")
 
     def control(self, target, *args, timeout=40, **options):
         env = dict(self.env, ESS_MIRROR_E2E_TARGET=self.names[target], **options)
@@ -216,6 +293,19 @@ class MirrorPair:
 
     def wait_mirrored(self, leader=None):
         self.wait_state("mirrored", leader)
+        for node, group in self.groups.items():
+            require(str(self.processes[node].pid) in (group / "cgroup.procs").read_text().split(),
+                    f"{node} is outside its memory limit")
+        if self.catalog_backend:
+            for node in NODE_IDS:
+                status = self.catalog(node)
+                self.event("catalog", node=node, **status)
+                require(status["backend"] == self.catalog_backend, f"{node} has the wrong catalog backend")
+
+    def catalog(self, node):
+        result = self.control(node, "catalog", timeout=8)
+        require(result.returncode == 0, f"could not inspect {node} catalog")
+        return json.loads(result.stdout)
 
     def cas_path(self, node, payload):
         expected = hashlib.sha256(payload).hexdigest()
@@ -549,17 +639,21 @@ def main():
     parser.add_argument("--release-bin", type=Path, help="use this packaged bin/ess executable")
     parser.add_argument("--checkpoints", action="store_true",
                         help="enable mirror checkpoints and force a stale-peer snapshot transfer")
+    parser.add_argument("--catalog-backend", choices=CATALOG_BACKENDS,
+                        help="select and verify the local Concord catalog on both peers")
+    parser.add_argument("--cgroup-parent", type=Path,
+                        help="delegated Linux cgroup v2 parent for two 768 MiB no-swap peers")
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
+    if args.catalog_backend in ("ordered", "disk") and not args.checkpoints:
+        parser.error("--catalog-backend ordered or disk requires --checkpoints")
     release_bin = args.release_bin.absolute() if args.release_bin else None
     if release_bin and not (release_bin.is_file() and os.access(release_bin, os.X_OK)):
         parser.error("--release-bin must refer to an executable bin/ess")
     root = Path(tempfile.mkdtemp(prefix="ess-mirror-e2e-"))
-    pair = MirrorPair(root, args.timeout, release_bin)
-    if args.checkpoints:
-        pair.env["ESS_MIRROR_CHECKPOINT_ENABLED"] = "true"
-        pair.env["ESS_SCRUB_ENABLED"] = "true"
+    pair = MirrorPair(root, args.timeout, release_bin, checkpoints=args.checkpoints,
+                      catalog_backend=args.catalog_backend, cgroup_parent=args.cgroup_parent)
     pair.event("disposable_roots", path=str(root),
                startup="release" if release_bin else "mix")
 

@@ -1,0 +1,86 @@
+name: Mirror catalog compatibility
+
+on:
+  pull_request:
+    paths:
+      - 'mix.lock'
+      - 'apps/ex_storage_service/mix.exs'
+      - 'config/runtime.exs'
+      - 'e2e/*mirror*.py'
+      - 'e2e/scripts/mirror*'
+      - 'e2e/scripts/index_*probe.exs'
+      - 'e2e/scripts/index_dependency_preflight.py'
+      - '.github/workflows/mirror-catalog.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-catalog-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mirror:
+    name: Concord compatibility and Mirror recovery (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      MIX_ENV: prod
+      MIX_OS_CONCURRENCY_LOCK: '0'
+      PAGER: cat
+      ERL_FLAGS: '+S 2:2 +SDcpu 1 +SDio 1 +MMmcs 0'
+      ESS_S3_AUTH_ENABLED: 'true'
+      ESS_WEB_ENABLED: 'false'
+      ESS_MASTER_KEY: disposable-catalog-ci-master-key
+    steps:
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: '1.19'
+          otp-version: '28'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.91.1'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v6
+        with:
+          path: |
+            deps
+            _build
+          key: ${{ runner.os }}-${{ matrix.runner }}-mirror-prod-${{ hashFiles('mix.lock') }}
+      - name: Compile locked packages
+        run: |
+          python3 -m pip install -r e2e/hardening-requirements.txt
+          mix deps.get --only prod --check-locked
+          mix compile --warnings-as-errors
+          python3 e2e/scripts/index_dependency_preflight.py
+      - name: Verify singleton and ESS transaction contracts
+        run: |
+          root="$(mktemp -d "$RUNNER_TEMP/ess-probes.XXXXXXXX")"
+          for mode in minimal production; do
+            ESS_DATA_ROOT="$root/$mode" mix run --no-start --no-compile \
+              e2e/scripts/index_concord316_probe.exs "$mode" "$root/$mode.json"
+            jq -e '{status, versions, acceptance_promotion} | select(.status == "diagnostic_completed" and .acceptance_promotion == false)' "$root/$mode.json"
+          done
+      - name: Verify disk catalog recovery and signed S3 requests in isolated cgroups
+        shell: bash
+        run: |
+          # The test runs as the runner user. Only systemd creates a new delegated
+          # subtree. Never change memory settings on the host or runner cgroup.
+          sudo -n systemd-run --wait --pipe --collect --service-type=exec \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+            -p Delegate=memory -p DelegateSubgroup=controller \
+            --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="TMPDIR=$RUNNER_TEMP" \
+            --setenv="ERL_FLAGS=$ERL_FLAGS" --setenv="LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" \
+            /bin/bash e2e/scripts/mirror_cgroup.sh

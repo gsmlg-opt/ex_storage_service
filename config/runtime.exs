@@ -80,6 +80,25 @@ mode =
     value -> raise "ESS_MODE must be standalone, cluster, or mirror, got: #{inspect(value)}"
   end
 
+mirror_catalog_backend =
+  case System.get_env("ESS_MIRROR_CATALOG_BACKEND", "maps") do
+    "maps" ->
+      :maps
+
+    "ordered" ->
+      :ordered
+
+    "disk" ->
+      :disk
+
+    value ->
+      raise "ESS_MIRROR_CATALOG_BACKEND must be maps, ordered or disk, got: #{inspect(value)}"
+  end
+
+if mirror_catalog_backend != :maps and mode != :mirror do
+  raise "ESS_MIRROR_CATALOG_BACKEND=#{mirror_catalog_backend} requires ESS_MODE=mirror"
+end
+
 concord_command_version =
   case System.get_env("ESS_CONCORD_COMMAND_VERSION", if(mode == :mirror, do: "1", else: "0")) do
     "0" -> 0
@@ -286,6 +305,12 @@ if mode == :mirror do
   # Never opt an existing full-journal pair in just because it upgraded.
   # TODO(upstream): gsmlg-dev/concord#132 — verify live catalog memory and
   # cold recovery under the target limit before approving constrained mirrors.
+  checkpoint? = parse_boolean.("ESS_MIRROR_CHECKPOINT_ENABLED", "false")
+
+  if mirror_catalog_backend != :maps and not checkpoint? do
+    raise "ESS_MIRROR_CATALOG_BACKEND=#{mirror_catalog_backend} requires ESS_MIRROR_CHECKPOINT_ENABLED=true"
+  end
+
   config :concord,
     data_dir: metadata_root,
     mirror: [
@@ -295,7 +320,8 @@ if mode == :mirror do
       path: mirror_path,
       assume_single_writer: true,
       command_version: concord_command_version,
-      checkpoint: parse_boolean.("ESS_MIRROR_CHECKPOINT_ENABLED", "false"),
+      checkpoint: checkpoint?,
+      catalog_backend: mirror_catalog_backend,
       bootstrap: cluster_bootstrap?,
       replication_hook: ExStorageService.Cluster.MirrorBlobs
     ]
