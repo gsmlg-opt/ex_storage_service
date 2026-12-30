@@ -74,11 +74,4 @@ jobs:
             -p Delegate=memory -p DelegateSubgroup=controller \
             --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="TMPDIR=$RUNNER_TEMP" \
             --setenv="ERL_FLAGS=$ERL_FLAGS" --setenv="LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" \
-            /bin/bash -euo pipefail -c '
-              leaf="$(awk -F: "NR==1 {print \$3}" /proc/self/cgroup)"
-              [[ "$leaf" == /*/controller ]]
-              parent="/sys/fs/cgroup${leaf%/controller}"
-              echo +memory > "$parent/cgroup.subtree_control"
-              python3 e2e/run_mirror_acceptance.py --cgroup-parent "$parent" --checkpoints --catalog-backend disk
-              python3 e2e/run_mirror_catalog.py --cgroup-parent "$parent"
-            '
+            /bin/bash e2e/scripts/mirror_cgroup.sh
