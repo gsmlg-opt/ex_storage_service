@@ -45,6 +45,46 @@ case System.argv() do
 
     IO.puts(index)
 
+  ["catalog"] ->
+    %{checkpoint: %{catalog: catalog, last_error: nil} = checkpoint} =
+      :erpc.call(target, Concord.Engine.Mirror, :checkpoint_status, [], 5_000)
+
+    checkpoint
+    |> Map.take([
+      :active,
+      :generation,
+      :base_op_number,
+      :history_count,
+      :journal_entries,
+      :wal_bytes,
+      :checkpoint_bytes
+    ])
+    |> Map.merge(Map.take(catalog, [:backend, :rows, :bytes, :live_bytes, :pinned]))
+    |> JSON.encode!()
+    |> IO.puts()
+
+  ["admission"] ->
+    listeners = [
+      {:s3, ExStorageServiceS3.Supervisor, :http},
+      {:peer, ExStorageServiceCluster.Supervisor, ExStorageServiceCluster.Router}
+    ]
+
+    for {label, supervisor, id} <- listeners, into: %{} do
+      child = {Gaoxy.HTTP, id}
+      children = :erpc.call(target, Supervisor, :which_children, [supervisor], 5_000)
+      {^child, pid, _, _} = List.keyfind(children, child, 0)
+      %{rejections: counts} = :erpc.call(target, Gaoxy, :resource_budget, [pid], 6_000)
+
+      {label,
+       %{
+         pressure: Map.get(counts, :system_memory_pressure, 0),
+         hard_limit: Map.get(counts, :memory_hard_limit, 0),
+         rejections: Enum.sum(Map.values(counts))
+       }}
+    end
+    |> JSON.encode!()
+    |> IO.puts()
+
   ["checkpoint", minimum] ->
     mirror = Concord.Engine.Mirror
     target_index = String.to_integer(minimum)
@@ -70,10 +110,10 @@ case System.argv() do
 
     wait.(wait)
 
-  [action, hash] when action in ["age-scrub", "scrubbed"] ->
+  [action, _ | _] = args when action in ["age-scrub", "scrubbed"] ->
     probe = File.read!(Path.join(__DIR__, "mirror_scrub_probe.exs"))
-    source = "(#{probe}).(action, hash, nodes)"
-    bindings = [action: action, hash: hash, nodes: ["a", "b"]]
+    source = "probe = #{probe}\nEnum.all?(hashes, &probe.(action, &1, nodes))"
+    bindings = [action: action, hashes: tl(args), nodes: ["a", "b"]]
     {result, _} = :erpc.call(target, Code, :eval_string, [source, bindings], timeout)
     unless result == true, do: System.halt(1)
 

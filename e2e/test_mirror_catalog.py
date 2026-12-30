@@ -1,0 +1,64 @@
+"""The two-node catalog regression must not accept incomplete S3 responses."""
+
+from hashlib import md5, sha256
+from io import BytesIO
+import unittest
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+
+import run_mirror_catalog as catalog
+
+
+class MirrorCatalogTest(unittest.TestCase):
+    def test_failed_ready_still_checks_both_signed_operations(self):
+        client = Mock()
+        client.list_buckets.return_value = {"Buckets": [{"Name": "bucket"}]}
+        client.get_object.return_value = {"Body": BytesIO(b"sentinel")}
+        body = b'{"checks":{"metadata":{"ready":false,"reason":"timeout"},"data":{"ready":true}}}'
+        failed = HTTPError("http://127.0.0.1", 503, "", {}, BytesIO(body))
+        pair = Mock()
+        pair.endpoint.return_value = "http://127.0.0.1"
+        with patch.object(catalog.HTTP, "open", side_effect=failed):
+            result = catalog.probe(pair, "a", client, "bucket", b"sentinel")
+        self.assertEqual(result, {"get": True, "list": True,
+                                  "ready": {"status": 503, "metadata": False,
+                                            "metadata_timeout": True, "data": True}})
+
+    @patch.object(catalog, "PARTS", 2)
+    @patch.object(catalog, "PART_SIZE", 16)
+    def test_completion_requires_final_document_and_multipart_etag(self):
+        clients = [Mock(), Mock()]
+        clients[0].create_multipart_upload.return_value = {"UploadId": "id"}
+        parts = {}
+
+        def upload(**request):
+            data = parts[request["PartNumber"]] = request["Body"]
+            return {"ETag": f'"{md5(data).hexdigest()}"'}
+
+        for client in clients:
+            client.upload_part.side_effect = upload
+        complete = clients[1].complete_multipart_upload
+        complete.return_value = {"ResponseMetadata": {"HTTPStatusCode": 200}}
+        with self.assertRaisesRegex(AssertionError, "completion"):
+            catalog.multipart(Mock(), clients, "bucket")
+        etag = md5(md5(parts[1]).digest() + md5(parts[2]).digest()).hexdigest()
+        complete.return_value = {"Bucket": "bucket", "Key": catalog.KEY, "ETag": f'"{etag}-2"'}
+        self.assertEqual(catalog.multipart(Mock(), clients, "bucket"),
+                         (f'"{etag}-2"', sha256(parts[1] + parts[2]).digest()))
+
+    def test_readback_rejects_one_bad_peer_or_pending_upload(self):
+        clients = [Mock(), Mock()]
+        for client in clients:
+            client.head_object.return_value = {"ETag": "e", "ContentLength": 4}
+            client.list_multipart_uploads.return_value = {}
+        clients[1].list_multipart_uploads.return_value = {"Uploads": [{"Key": catalog.KEY}]}
+        with patch.object(catalog, "PARTS", 2), patch.object(catalog, "PART_SIZE", 2):
+            with self.assertRaisesRegex(AssertionError, "dangling"):
+                catalog.readback(clients, "bucket", "e", sha256(b"okay").digest())
+            clients[1].list_multipart_uploads.return_value = {}
+            for client, data in zip(clients, (b"okay", b"oops")):
+                stream = Mock()
+                stream.iter_chunks.return_value = [data]
+                client.get_object.return_value = {"Body": stream}
+            with self.assertRaisesRegex(AssertionError, "content mismatch"):
+                catalog.readback(clients, "bucket", "e", sha256(b"okay").digest())

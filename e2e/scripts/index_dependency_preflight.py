@@ -10,18 +10,18 @@ import sys
 
 
 PACKAGES = ("concord", "viewstamped_replication", "ex_turso")
-VERIFIED_VERSION = "3.3.1"
+VERIFIED_VERSION = "3.4.0"
 # Hex inner/package checksums for the independently verified published cohort.
 VERIFIED_CHECKSUMS = {
     "concord": (
-        "941d8d8f0501fea076fe27850a8e0845af529e4b9338310131fecb5cf019456b",
-        "a5d5bf110f21be88902786216364a84d11c92c3e9e9cc369a36163dc7abe90cc"),
+        "3e3be5721cabf5be9448c14f35631b043feec3b381e4740951fccffeeb1fe7b2",
+        "4a64cacca6ac0b9c1cddc2d9065fa38b7328bd2eae77375b039432880ae363de"),
     "viewstamped_replication": (
-        "08a507d4295117d90165313fe7d9b6e963d8aeeec1ab7d269eae00ed1b3a6f24",
-        "dbb6eee41bd05e7f0c954e2c713facaa79cbfa63f30f64592822405e6da887eb"),
+        "d3c873f5da83c0f44706cf12854d7a284ddfb1fa4d7f08f6da71acc840664363",
+        "5454c819d81868460b819c64f35b7f46c4e45d282a321b0ef9ab3cede95b52bc"),
     "ex_turso": (
-        "3daecbd6a5d90984d0f034c7633fb2054d416c01163f8a7b114e9c7037da3ed5",
-        "da86181d9db1a0c024a34791204927208c5343a27cd81db530458ee4e4fd96bf"),
+        "2de85a32678adfeefe320500d595c2a680aa2cb8c7ef34397d84fbb88a905f52",
+        "8a74dbe0cb8bd75264522340c97e7066fa7940e5ffbf76e9e17d754859dee871"),
 }
 VERIFIED_SOURCES = {
     "viewstamped_replication/lib/viewstamped_replication/replica.ex":
@@ -39,13 +39,15 @@ VERIFIED_SOURCES = {
     "viewstamped_replication/lib/viewstamped_replication/storage/file.ex":
         "f8abb5c1e618672123406a06ae7dbd3e02853f8e2fbf5fb606f5814e56085602",
     "concord/lib/concord/state_machine/core.ex":
-        "0e13b4833d07dff6fc83165256abe7d3e08f5412b868f5d3f6131c6863fd4ad5",
+        "d8073666d4e497d591ff0e1615809d7babea33b9fe7bdd10571c0b1ac4dc67f5",
+    "concord/lib/concord/state_machine/core/catalog.ex":
+        "46cf907c388567c8afec92b5323d8d554792baadebb0c25506d650f799685965",
     "concord/lib/concord/engine/vsr/state_machine.ex":
         "6f83999ab0283639fd8f8265b0d89f67b8898d9678e17d9af650674a2c823f78",
     "concord/lib/concord/state_machine.ex":
-        "fb417d9970ded983b25fdd459e46d13b5c8c28a37f2d275dcb349164ce422699",
+        "3ac6dce6fc70e3bf36596eceec52ebe515f71707cd6602143a68cc95fe981738",
     "concord/lib/concord/state_machine/observer.ex":
-        "f23fac22c4b17a4a8e66e60ad86da759455e671f93b396084c71026c965da668",
+        "94163dfe4af66ac0ab717e5d03382c50a5c1f05305de9f7ffbd9de53ecb3bb41",
     "concord/lib/concord/engine/turso.ex":
         "4504408f58f34f54f246e0a6a73e0e6b4cbc4f4256501612688b3b40829f889e",
     "concord/lib/concord/turso/migrations.ex":

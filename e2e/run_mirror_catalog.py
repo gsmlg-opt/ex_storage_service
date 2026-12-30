@@ -1,0 +1,259 @@
+"""Signed, disposable two-peer regression for ESS #37. No external endpoints."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import threading
+import urllib.error
+
+from botocore.exceptions import ClientError
+
+from run_mirror_acceptance import HTTP, MirrorPair, NODE_IDS, get, require
+from s3_hardening_phase1 import Admission
+
+
+PART_SIZE = 16 * 1024 * 1024
+PARTS = 66
+KEY = "multipart.bin"
+
+
+def ready(pair, node):
+    try:
+        with HTTP.open(pair.endpoint(node) + "/health/ready", timeout=3) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        with error:
+            checks = json.load(error).get("checks", {})
+        return {name: checks.get(name, {}).get("ready") for name in ("metadata", "data")} | {
+            "status": error.code,
+            "metadata_timeout": checks.get("metadata", {}).get("reason") == "timeout",
+        }
+    except OSError:
+        return "connection-failed"
+
+
+def probe(pair, node, client, bucket, body):
+    result = {"ready": ready(pair, node)}
+    # Preserve the signed checks even when metadata readiness has failed.
+    for name, check in (
+        ("list", lambda: any(b["Name"] == bucket for b in client.list_buckets()["Buckets"])),
+        ("get", lambda: get(client, bucket, "key-0") == body),
+    ):
+        try:
+            result[name] = check()
+        except ClientError as error:
+            result[name] = error.response["ResponseMetadata"]["HTTPStatusCode"]
+        except Exception as error:
+            result[name] = type(error).__name__
+    return result
+
+
+@contextmanager
+def observe(pair, bucket, body):
+    clients = [pair.client(node) for node in NODE_IDS]
+    stop = threading.Event()
+    started = threading.Event()
+
+    def sample():
+        count = failures = 0
+        expected = {"ready": 200, "list": True, "get": True}
+        with ThreadPoolExecutor(2) as pool:
+            while not stop.is_set():
+                rows = list(pool.map(lambda args: probe(pair, *args, bucket, body),
+                                     zip(NODE_IDS, clients)))
+                count += 1
+                if any(row != expected for row in rows):
+                    failures += 1
+                    pair.event("paired_probe_failure", sample=count, a=rows[0], b=rows[1])
+                started.set()
+                stop.wait(1)
+        pair.event("paired_probes", count=count, failed=failures)
+        require(count and not failures, "paired readiness or signed read failed")
+
+    with ThreadPoolExecutor(1) as worker:
+        result = worker.submit(sample)
+        try:
+            require(started.wait(75), "no paired probe completed")
+            yield
+        finally:
+            stop.set()
+            result.result()
+
+
+def multipart(pair, clients, bucket):
+    args = dict(Bucket=bucket, Key=KEY)
+    upload = clients[0].create_multipart_upload(**args)["UploadId"]
+    whole = hashlib.sha256()
+    checksums = []
+
+    def send(number, data):
+        response = clients[(number - 1) % 2].upload_part(
+            **args, UploadId=upload, PartNumber=number, Body=data)
+        return {"PartNumber": number, "ETag": response["ETag"]}
+
+    # At most two distinct parts are submitted at a time. Keep only digests.
+    parts = []
+    with ThreadPoolExecutor(2) as pool:
+        for first in range(1, PARTS + 1, 2):
+            pending = []
+            for number in (first, first + 1):
+                data = hashlib.shake_256(f"ess-part-{number}".encode()).digest(PART_SIZE)
+                whole.update(data)
+                checksums.append(hashlib.md5(data).digest())
+                pending.append(pool.submit(send, number, data))
+            parts.extend(f.result() for f in pending)
+
+    expected = f'"{hashlib.md5(b"".join(checksums)).hexdigest()}-{PARTS}"'
+    # Botocore consumes the final XML, including any error after a 200 header.
+    result = clients[1].complete_multipart_upload(
+        **args, UploadId=upload, MultipartUpload={"Parts": parts})
+    require((result.get("Bucket"), result.get("Key"), result.get("ETag")) ==
+            (bucket, KEY, expected), "missing or incorrect multipart completion result")
+    pair.event("multipart_completed", parts=PARTS, size=PART_SIZE * PARTS)
+    return expected, whole.digest()
+
+
+def readback(clients, bucket, etag, digest):
+    for client in clients:
+        head = client.head_object(Bucket=bucket, Key=KEY)
+        require((head["ETag"], head["ContentLength"]) == (etag, PARTS * PART_SIZE),
+                "multipart HEAD mismatch")
+        page = client.list_multipart_uploads(Bucket=bucket)
+        require(not page.get("Uploads") and not page.get("IsTruncated"), "dangling upload")
+    for client in clients:
+        sha = hashlib.sha256()
+        with closing(client.get_object(Bucket=bucket, Key=KEY)["Body"]) as stream:
+            for chunk in stream.iter_chunks(1024 * 1024):
+                sha.update(chunk)
+        require(sha.digest() == digest, "multipart content mismatch")
+
+
+def fixture(index):
+    return f"key-{index}", hashlib.shake_256(str(index).encode()).digest(4096)
+
+
+def admission(pair):
+    for node in NODE_IDS:
+        result = pair.control(node, "admission", timeout=18)
+        require(result.returncode == 0, f"missing admission data on {node}")
+        pair.event("admission", node=node, **json.loads(result.stdout))
+
+
+def run(pair, count):
+    def start(backend, bootstrap=False):
+        require(not pair.processes, "stop both peers before switching catalogs")
+        pair.catalog_backend = backend
+        pair.env["ESS_MIRROR_CATALOG_BACKEND"] = backend
+        for node in NODE_IDS:
+            pair.start(node, bootstrap=bootstrap)
+        pair.wait_ready(*NODE_IDS)
+        pair.wait_mirrored()
+
+    start("maps", bootstrap=True)
+    pair.seed("a")
+    clients = [pair.client(node, request_checksum_calculation="when_required") for node in NODE_IDS]
+    buckets = [f"catalog-{pair.run_id}-{i}" for i in range(16)]
+    for bucket in buckets:
+        clients[0].create_bucket(Bucket=bucket)
+
+    def write(first):
+        budget = Admission(initial_tokens=0)
+        for i in range(first, count, 2):
+            budget.acquire()
+            key, data = fixture(i)
+            clients[i % 2].put_object(Bucket=buckets[i % 16], Key=key, Body=data)
+            if i % 1000 == 0:
+                pair.event("put_progress", index=i)
+
+    # One access key, independent per-server admission. No retry on 503.
+    sentinel_key, sentinel = fixture(0)
+    # Carry a published map checkpoint and an acknowledged WAL suffix
+    # through both opt-in backends with the original identities and roots.
+    for backend in ("ordered", "disk"):
+        for node in NODE_IDS:
+            minimum = pair.journal_index(node)
+            require(pair.control_ok(node, "checkpoint", str(minimum)), "pre-switch checkpoint failed")
+        value = b"ordered-suffix" if backend == "ordered" else sentinel
+        clients[0].put_object(Bucket=buckets[0], Key=sentinel_key, Body=value)
+        for node in NODE_IDS:
+            pair.stop(node, crash=True)
+        start(backend)
+        for client in clients:
+            require(get(client, buckets[0], sentinel_key) == value, "lost acknowledged suffix")
+        pair.event("catalog_switched", backend=backend)
+
+    with observe(pair, buckets[0], sentinel):
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(write, (2, 1)))
+        pair.event("catalog_written", objects=count, buckets=len(buckets))
+        hashes = [hashlib.sha256(fixture(i)[1]).hexdigest() for i in range(16)]
+        require(pair.control_ok("a", "age-scrub", *hashes), "failed to age location records")
+        result = multipart(pair, clients, buckets[0])
+        readback(clients, buckets[0], *result)
+        pair.event("multipart_verified", nodes=NODE_IDS)
+        pair.wait("fenced scrubs", lambda: pair.control_ok("a", "scrubbed", *hashes))
+        pair.event("scrubs_verified", copies=2 * len(hashes))
+        for node in NODE_IDS:
+            minimum = pair.journal_index(node)
+            require(pair.control_ok(node, "checkpoint", str(minimum)), "checkpoint failed")
+            stats = pair.catalog(node)
+            require(stats["rows"] >= count and stats["base_op_number"] >= minimum,
+                    "incomplete checkpoint")
+            pair.event("checkpoint", node=node, **stats)
+
+    admission(pair)
+    for node in NODE_IDS:
+        pair.stop(node, crash=True)
+    start("disk")
+    readback(clients, buckets[0], *result)
+
+    def check_all(client):
+        budget = Admission()
+        for i in range(count):
+            budget.acquire()
+            key, data = fixture(i)
+            require(get(client, buckets[i % 16], key) == data, "cold readback mismatch")
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(check_all, clients))
+    admission(pair)
+    pair.event("cold_readback_verified", objects_per_peer=count + 1, nodes=NODE_IDS)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cgroup-parent", type=Path, required=True)
+    parser.add_argument("--objects", type=int, default=4766)
+    args = parser.parse_args()
+    if args.objects < 16:
+        parser.error("need at least one object per bucket")
+    with tempfile.TemporaryDirectory(prefix="ess-catalog-") as directory:
+        pair = MirrorPair(Path(directory), 90, checkpoints=True, catalog_backend="maps",
+                          cgroup_parent=args.cgroup_parent)
+        try:
+            run(pair, args.objects)
+        except Exception as error:
+            if isinstance(error, ClientError):
+                pair.event("s3_error", operation=error.operation_name,
+                           status=error.response["ResponseMetadata"]["HTTPStatusCode"],
+                           code=error.response["Error"]["Code"])
+            for node in tuple(pair.processes):
+                if pair.processes[node].poll() is None:
+                    try:
+                        pair.event("failure_catalog", node=node, **pair.catalog(node))
+                        result = pair.control(node, "admission", timeout=18)
+                        pair.event("failure_admission", node=node, **json.loads(result.stdout))
+                    except Exception as failure:
+                        pair.event("diagnostics_unavailable", node=node, kind=type(failure).__name__)
+            raise
+        finally:
+            pair.close()
+    pair.event("passed", profile="disk-catalog")
+
+
+if __name__ == "__main__":
+    main()
