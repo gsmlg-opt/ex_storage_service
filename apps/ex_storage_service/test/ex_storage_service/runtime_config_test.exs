@@ -91,6 +91,7 @@ defmodule ExStorageService.RuntimeConfigTest do
     assert mirror[:command_version] == 1
     assert mirror[:assume_single_writer]
     assert mirror[:checkpoint] == false
+    assert mirror[:catalog_backend] == :maps
     assert mirror[:replication_hook] == ExStorageService.Cluster.MirrorBlobs
     assert config[:ex_storage_service_s3][:enabled]
     assert config[:ex_storage_service_cluster][:enabled]
@@ -110,6 +111,7 @@ defmodule ExStorageService.RuntimeConfigTest do
     assert {:ok, config} = read_runtime("mirror", nil, options)
     mirror = config[:concord][:mirror]
     assert mirror[:checkpoint] == true
+    assert mirror[:catalog_backend] == :maps
     assert mirror[:command_version] == 1
     assert mirror[:replication_hook] == ExStorageService.Cluster.MirrorBlobs
     refute mirror[:bootstrap]
@@ -122,6 +124,48 @@ defmodule ExStorageService.RuntimeConfigTest do
              )
 
     assert message =~ "ESS_MIRROR_CHECKPOINT_ENABLED must be a boolean"
+  end
+
+  test "alternative catalogs require Mirror checkpoints and preserve recovery settings" do
+    for backend <- [:ordered, :disk] do
+      options = %{
+        "ESS_CLUSTER_MEMBERS" => "node-a=LOCAL_NODE,node-b=peer@127.0.0.1",
+        "ESS_MIRROR_CATALOG_BACKEND" => Atom.to_string(backend)
+      }
+
+      assert {:error, message} = read_runtime("mirror", nil, options)
+      assert message =~ "ESS_MIRROR_CHECKPOINT_ENABLED=true"
+
+      enabled = Map.put(options, "ESS_MIRROR_CHECKPOINT_ENABLED", "true")
+      assert {:ok, config} = read_runtime("mirror", nil, enabled)
+      mirror = config[:concord][:mirror]
+      assert mirror[:catalog_backend] == backend
+      assert mirror[:checkpoint]
+      assert mirror[:command_version] == 1
+      assert mirror[:assume_single_writer]
+      assert mirror[:replication_hook] == ExStorageService.Cluster.MirrorBlobs
+      refute mirror[:bootstrap]
+    end
+  end
+
+  test "catalog backend rejects unknown values and alternative catalogs on VSR" do
+    for mode <- ["standalone", "cluster"] do
+      assert {:error, message} =
+               read_runtime(mode, nil, %{
+                 "ESS_MIRROR_CATALOG_BACKEND" => "disk",
+                 "ESS_MIRROR_CHECKPOINT_ENABLED" => "true"
+               })
+
+      assert message =~ "ESS_MODE=mirror"
+    end
+
+    assert {:error, message} =
+             read_runtime("mirror", nil, %{
+               "ESS_CLUSTER_MEMBERS" => "node-a=LOCAL_NODE,node-b=peer@127.0.0.1",
+               "ESS_MIRROR_CATALOG_BACKEND" => "unknown"
+             })
+
+    assert message =~ "ESS_MIRROR_CATALOG_BACKEND must be maps, ordered or disk"
   end
 
   test "admin listener stays opt-in in mirror mode and disabled in the three-voter cluster" do
