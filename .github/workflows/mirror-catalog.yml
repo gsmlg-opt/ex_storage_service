@@ -22,8 +22,16 @@ concurrency:
 
 jobs:
   mirror:
-    name: Concord compatibility and Mirror recovery
-    runs-on: ubuntu-26.04
+    name: Concord compatibility and Mirror recovery (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       MIX_ENV: prod
@@ -50,12 +58,13 @@ jobs:
           path: |
             deps
             _build
-          key: ${{ runner.os }}-ubuntu-26.04-mirror-prod-${{ hashFiles('mix.lock') }}
+          key: ${{ runner.os }}-${{ matrix.runner }}-mirror-prod-${{ hashFiles('mix.lock') }}
       - name: Compile locked packages
         run: |
           python3 -m pip install -r e2e/hardening-requirements.txt
           mix deps.get --only prod --check-locked
           mix compile --warnings-as-errors
+          python3 e2e/scripts/index_dependency_preflight.py
       - name: Verify singleton and ESS transaction contracts
         run: |
           root="$(mktemp -d "$RUNNER_TEMP/ess-probes.XXXXXXXX")"

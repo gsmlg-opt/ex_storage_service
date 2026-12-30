@@ -27,7 +27,10 @@ def ready(pair, node):
             return response.status
     except urllib.error.HTTPError as error:
         with error:
-            checks = json.load(error).get("checks", {})
+            try:
+                checks = json.load(error).get("checks", {})
+            except (OSError, ValueError):
+                return {"status": error.code, "invalid_body": True}
         return {name: checks.get(name, {}).get("ready") for name in ("metadata", "data")} | {
             "status": error.code,
             "metadata_timeout": checks.get("metadata", {}).get("reason") == "timeout",
@@ -136,6 +139,16 @@ def fixture(index):
     return f"key-{index}", hashlib.shake_256(str(index).encode()).digest(4096)
 
 
+def memory(pair, phase):
+    # Sample the two server cgroups from outside their memory limits.
+    for node, group in pair.groups.items():
+        counters = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+        pair.event("memory_sample", node=node, phase=phase,
+                   current=int((group / "memory.current").read_text()),
+                   **{key: int(counters[key]) for key in
+                      ("anon", "file", "inactive_file", "file_dirty", "file_writeback")})
+
+
 def admission(pair):
     for node in NODE_IDS:
         result = pair.control(node, "admission", timeout=18)
@@ -190,9 +203,11 @@ def run(pair, count):
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(write, (2, 1)))
         pair.event("catalog_written", objects=count, buckets=len(buckets))
+        memory(pair, "loaded")
         hashes = [hashlib.sha256(fixture(i)[1]).hexdigest() for i in range(16)]
         require(pair.control_ok("a", "age-scrub", *hashes), "failed to age location records")
         result = multipart(pair, clients, buckets[0])
+        memory(pair, "published")
         readback(clients, buckets[0], *result)
         pair.event("multipart_verified", nodes=NODE_IDS)
         pair.wait("fenced scrubs", lambda: pair.control_ok("a", "scrubbed", *hashes))
@@ -201,7 +216,7 @@ def run(pair, count):
             minimum = pair.journal_index(node)
             require(pair.control_ok(node, "checkpoint", str(minimum)), "checkpoint failed")
             stats = pair.catalog(node)
-            require(stats["rows"] >= count and stats["base_op_number"] >= minimum,
+            require(stats["base_op_number"] >= minimum and stats["rows"] >= count,
                     "incomplete checkpoint")
             pair.event("checkpoint", node=node, **stats)
 
@@ -209,6 +224,7 @@ def run(pair, count):
     for node in NODE_IDS:
         pair.stop(node, crash=True)
     start("disk")
+    memory(pair, "rejoined")
     readback(clients, buckets[0], *result)
 
     def check_all(client):
@@ -220,6 +236,7 @@ def run(pair, count):
 
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(check_all, clients))
+    memory(pair, "verified")
     admission(pair)
     pair.event("cold_readback_verified", objects_per_peer=count + 1, nodes=NODE_IDS)
 
@@ -227,7 +244,7 @@ def run(pair, count):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cgroup-parent", type=Path, required=True)
-    parser.add_argument("--objects", type=int, default=4766)
+    parser.add_argument("--objects", type=int, default=5500)
     args = parser.parse_args()
     if args.objects < 16:
         parser.error("need at least one object per bucket")

@@ -321,6 +321,8 @@ for an isolated systemd example. Use a local disk for temporary storage.
 Both runners place each ESS VM in its own 768 MiB cgroup with swap disabled.
 The clients, control VMs and epmd run outside both limits. They verify the
 limits and report peaks and OOM events before removing their leaf groups.
+The catalog runner samples anonymous and file memory at four boundaries.
+These samples do not measure the composition of the peak.
 
 ```bash
 python3 e2e/run_mirror_acceptance.py --checkpoints --catalog-backend disk --cgroup-parent "$parent"
@@ -331,8 +333,11 @@ The second command creates a new pair and removes its own temporary roots.
 It changes from maps to ordered to disk with both peers stopped, checks
 a committed write after each checkpoint and reuses the same roots with
 bootstrap off. All three stages use the same Concord release.
-It checks signed PUTs through object 4,766, the request after the earlier
-interruption in [#37](https://github.com/gsmlg-opt/ex_storage_service/issues/37).
+The default 5,500 small objects exercise more catalog rows than the first
+4,766-object run. Compare `checkpoint.rows` with the 53,529 rows at the
+earlier interruption in [#37](https://github.com/gsmlg-opt/ex_storage_service/issues/37).
+The two hosted jobs use separate native amd64 and arm64 pairs. They do
+not test a mixed-architecture pair. `--objects` accepts smaller local fixtures.
 It uses 16 buckets, distinct 4 KiB fixtures, 32 fenced scrubs, a 66-part
 upload with two concurrent 16 MiB parts and a cold read of every object
 from each peer. Completion requires a parsed success document, exact ETag,
