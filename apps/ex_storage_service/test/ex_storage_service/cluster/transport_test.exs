@@ -10,11 +10,14 @@ defmodule ExStorageService.Cluster.TransportTest do
                delete_blob: 4,
                health: 3,
                head_blob: 4,
+               inventory_protocol: 3,
                open_blob: 5,
-               put_blob: 5
+               put_blob: 5,
+               verify_inventory: 4
              )
 
-    assert Transport.behaviour_info(:optional_callbacks) == [compose_blob: 5]
+    assert MapSet.new(Transport.behaviour_info(:optional_callbacks)) ==
+             MapSet.new(compose_blob: 5, inventory_protocol: 3, verify_inventory: 4)
   end
 
   test "blob descriptors retain immutable content identity and durability intent" do

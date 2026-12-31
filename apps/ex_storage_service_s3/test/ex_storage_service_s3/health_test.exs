@@ -15,8 +15,9 @@ defmodule ExStorageServiceS3.HealthTest do
     def init(response), do: {:ok, response}
 
     @impl true
-    def handle_call({:routing_status, _deadline}, _from, response),
-      do: {:reply, response, response}
+    def handle_call({{:routing_status, queued}, deadline}, _from, response)
+        when is_integer(queued) and is_list(deadline),
+        do: {:reply, response, response}
   end
 
   setup do
