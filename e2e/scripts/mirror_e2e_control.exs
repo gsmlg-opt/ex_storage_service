@@ -45,6 +45,29 @@ case System.argv() do
 
     IO.puts(index)
 
+  ["recovery"] ->
+    # Only expose state flags, the committed index and the presence of
+    # external artifact work. No process state or object keys leave the VM.
+    routing =
+      case :rpc.call(target, Concord.Engine.Mirror, :routing_status, [[]], 5_000) do
+        {:ok, status} -> Map.take(status, [:index, :state, :armed, :peer_armed])
+        _other -> %{state: :unavailable}
+      end
+
+    hooks =
+      case :rpc.call(
+             target,
+             Task.Supervisor,
+             :children,
+             [Concord.Engine.Mirror.RecoverySupervisor],
+             5_000
+           ) do
+        children when is_list(children) -> length(children)
+        _other -> nil
+      end
+
+    routing |> Map.put(:recovery_tasks, hooks) |> JSON.encode!() |> IO.puts()
+
   ["catalog"] ->
     %{checkpoint: %{catalog: catalog, last_error: nil} = checkpoint} =
       :erpc.call(target, Concord.Engine.Mirror, :checkpoint_status, [], 5_000)

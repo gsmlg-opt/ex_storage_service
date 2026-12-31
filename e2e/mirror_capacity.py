@@ -108,7 +108,39 @@ def verify_scrubs(pair, hashes):
         time.sleep(15)
 
 
-def stale_rejoin(pair, clients, bucket):
+def observe_late_recovery(pair, started, ready):
+    # The original readiness gate has already failed. Preserve that failure
+    # even if a later diagnostic readback succeeds.
+    until = time.monotonic() + 600
+    while time.monotonic() < until:
+        responses = {}
+        for node in NODE_IDS:
+            responses[node] = ready(pair, node)
+            result = pair.control(node, "recovery", timeout=18)
+            row = json.loads(result.stdout) if result.returncode == 0 else {}
+            pair.event("late_recovery", node=node, seconds=time.monotonic() - started,
+                       ready=responses[node], **row)
+        if all(responses[n] == 200 for n in NODE_IDS):
+            return
+        time.sleep(5)
+    raise AssertionError("S3 readiness still unavailable after diagnostic observation")
+
+
+@contextmanager
+def recovery_deadline(pair, ready):
+    missed = []
+
+    def diagnose(error, started):
+        missed.append(error)
+        pair.event("readiness_deadline_missed", seconds=pair.timeout)
+        observe_late_recovery(pair, started, ready)
+
+    yield diagnose, missed
+    if missed:
+        raise missed[0]
+
+
+def stale_rejoin(pair, clients, bucket, *, on_timeout=None):
     a, b = clients
     key = "key-0"
     new_value = b"survivor commit after catalog checkpoint"
@@ -124,9 +156,16 @@ def stale_rejoin(pair, clients, bucket):
     require(status["base_op_number"] >= head, "stale peer still inside retained suffix")
     pair.stop("b", crash=True)
     pair.start("a")
-    check_stale_start(pair, a, bucket)
+    check_stale_start(pair, a, bucket, key=key)
     pair.start("b")
-    pair.wait_ready(*NODE_IDS)
+    started = time.monotonic()
+    try:
+        pair.wait_ready(*NODE_IDS)
+    except AssertionError as error:
+        if on_timeout is None or not str(error).startswith("timed out waiting for"):
+            raise
+        on_timeout(error, started)
+    pair.event("paired_ready_observed", seconds=time.monotonic() - started)
     pair.wait_mirrored(leader="b")
     pair.wait_repair("a", new_value)
     for client in clients:

@@ -246,30 +246,33 @@ def run(pair, count, full=False):
         with measure("idle"):
             capacity.idle(pair)
     admission(pair)
-    with measure("recovery"):
-        if full:
-            sentinel = capacity.stale_rejoin(pair, clients, buckets[0])
-        else:
-            for node in NODE_IDS:
-                pair.stop(node, crash=True)
-            start("disk")
-        memory(pair, "rejoined")
+    with capacity.recovery_deadline(pair, ready) as (diagnose, late):
+        with measure("recovery"):
+            if full:
+                sentinel = capacity.stale_rejoin(pair, clients, buckets[0], on_timeout=diagnose)
+            else:
+                for node in NODE_IDS:
+                    pair.stop(node, crash=True)
+                start("disk")
+            memory(pair, "rejoined")
 
-    def check_all(client):
-        budget = Admission()
-        for i in range(count):
-            budget.acquire()
-            key, data = fixture(i)
-            expected = sentinel if i == 0 else data
-            require(get(client, buckets[i % 16], key) == expected, "cold readback mismatch")
+        def check_all(client):
+            budget = Admission()
+            for i in range(count):
+                budget.acquire()
+                key, data = fixture(i)
+                expected = sentinel if i == 0 else data
+                require(get(client, buckets[i % 16], key) == expected, "cold readback mismatch")
 
-    with measure("readback"), observe(pair, buckets[0], sentinel) if full else nullcontext():
-        readback(clients, buckets[0], *result)
-        with ThreadPoolExecutor(2) as pool:
-            list(pool.map(check_all, clients))
-    memory(pair, "verified")
-    admission(pair)
-    pair.event("cold_readback_verified", objects_per_peer=count + 1, nodes=NODE_IDS)
+        probes = observe(pair, buckets[0], sentinel) if full else nullcontext()
+        with measure("readback"), probes:
+            readback(clients, buckets[0], *result)
+            with ThreadPoolExecutor(2) as pool:
+                list(pool.map(check_all, clients))
+        memory(pair, "verified")
+        admission(pair)
+        pair.event("cold_readback_verified", objects_per_peer=count + 1, nodes=NODE_IDS,
+                   diagnostic_only=bool(late))
 
 
 def main():

@@ -96,3 +96,17 @@ class CapacityTest(unittest.TestCase):
         pair.control.return_value.stdout = '{"s3":{"rejections":0},"peer":{"rejections":1}}'
         with self.assertRaisesRegex(AssertionError, "peer rejected"):
             catalog.admission(pair)
+
+    @patch("mirror_capacity.observe_late_recovery")
+    def test_diagnostic_readback_never_clears_a_missed_deadline(self, observe_late):
+        from mirror_capacity import recovery_deadline
+
+        pair = Mock(timeout=90)
+        error = AssertionError("original deadline")
+        with self.assertRaisesRegex(AssertionError, "original deadline") as raised:
+            with recovery_deadline(pair, catalog.ready) as (diagnose, late):
+                self.assertFalse(late)
+                diagnose(error, 10)
+                observe_late.assert_called_once_with(pair, 10, catalog.ready)
+                self.assertEqual(late, [error])
+        self.assertIs(raised.exception, error)
