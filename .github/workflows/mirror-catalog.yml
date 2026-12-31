@@ -12,6 +12,12 @@ on:
       - 'e2e/scripts/index_dependency_preflight.py'
       - '.github/workflows/mirror-catalog.yml'
   workflow_dispatch:
+    inputs:
+      capacity:
+        description: Run the 28,584-object Mirror recovery fixture
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,7 +38,8 @@ jobs:
           - arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    # One signed key per pair. Allow time for the existing admission budget.
+    timeout-minutes: ${{ (inputs.capacity || contains(github.event.pull_request.title, '[mirror-capacity]')) && 180 || 45 }}
     env:
       MIX_ENV: prod
       MIX_OS_CONCURRENCY_LOCK: '0'
@@ -65,6 +72,7 @@ jobs:
           mix deps.get --only prod --check-locked
           mix compile --warnings-as-errors
           python3 e2e/scripts/index_dependency_preflight.py
+          python3 -m unittest discover -s e2e -p 'test*mirror*.py'
       - name: Verify singleton and ESS transaction contracts
         run: |
           root="$(mktemp -d "$RUNNER_TEMP/ess-probes.XXXXXXXX")"
@@ -83,4 +91,4 @@ jobs:
             -p Delegate=memory -p DelegateSubgroup=controller \
             --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="TMPDIR=$RUNNER_TEMP" \
             --setenv="ERL_FLAGS=$ERL_FLAGS" --setenv="LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" \
-            /bin/bash e2e/scripts/mirror_cgroup.sh
+            /bin/bash e2e/scripts/mirror_cgroup.sh ${{ (inputs.capacity || contains(github.event.pull_request.title, '[mirror-capacity]')) && '--capacity' || '' }}

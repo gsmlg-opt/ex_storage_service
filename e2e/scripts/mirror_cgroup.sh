@@ -8,4 +8,4 @@ parent="/sys/fs/cgroup${leaf%/controller}"
 [[ -O "$parent/cgroup.subtree_control" && -z "$(cat "$parent/cgroup.procs")" ]]
 echo +memory > "$parent/cgroup.subtree_control"
 python3 e2e/run_mirror_acceptance.py --cgroup-parent "$parent" --checkpoints --catalog-backend disk
-python3 e2e/run_mirror_catalog.py --cgroup-parent "$parent"
+python3 e2e/run_mirror_catalog.py --cgroup-parent "$parent" "$@"

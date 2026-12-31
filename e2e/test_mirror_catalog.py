@@ -62,3 +62,37 @@ class MirrorCatalogTest(unittest.TestCase):
                 client.get_object.return_value = {"Body": stream}
             with self.assertRaisesRegex(AssertionError, "content mismatch"):
                 catalog.readback(clients, "bucket", "e", sha256(b"okay").digest())
+
+
+class CapacityTest(unittest.TestCase):
+    def test_dirty_and_inconsistent_counters_do_not_overcredit_cache(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from mirror_capacity import NODE_LIMIT, leaf_sample
+
+        with TemporaryDirectory() as root:
+            group = Path(root)
+            (group / "memory.current").write_text(str(NODE_LIMIT))
+            for inactive, expected in [(80, 50), (102, 0), (10, 0)]:
+                (group / "memory.stat").write_text(
+                    f"anon 1\nfile 100\ninactive_file {inactive}\nfile_dirty 10\nfile_writeback 20\n")
+                self.assertEqual(leaf_sample(group)["leaf_free"], expected)
+
+    def test_no_false_success_on_scrub_failure_or_incomplete_queue(self):
+        from mirror_capacity import verify_scrubs
+        pair = Mock()
+        pair.control.return_value.returncode = 0
+        pair.control.return_value.stdout = '{"expected":2,"seen":2,"completed":1,"failed":1}'
+        with self.assertRaisesRegex(AssertionError, "scrub job failure"):
+            verify_scrubs(pair, ["hash"])
+        pair.control.return_value.stdout = '{"expected":2,"seen":1,"completed":1,"failed":0}'
+        with patch("mirror_capacity.time.monotonic", side_effect=[0, 3601]):
+            with self.assertRaisesRegex(AssertionError, "incomplete"):
+                verify_scrubs(pair, ["hash"])
+
+    def test_admission_rejection_is_fatal(self):
+        pair = Mock()
+        pair.control.return_value.returncode = 0
+        pair.control.return_value.stdout = '{"s3":{"rejections":0},"peer":{"rejections":1}}'
+        with self.assertRaisesRegex(AssertionError, "peer rejected"):
+            catalog.admission(pair)

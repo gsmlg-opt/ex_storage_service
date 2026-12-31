@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +12,7 @@ import urllib.error
 
 from botocore.exceptions import ClientError
 
+import mirror_capacity as capacity
 from run_mirror_acceptance import HTTP, MirrorPair, NODE_IDS, get, require
 from s3_hardening_phase1 import Admission
 
@@ -153,10 +154,16 @@ def admission(pair):
     for node in NODE_IDS:
         result = pair.control(node, "admission", timeout=18)
         require(result.returncode == 0, f"missing admission data on {node}")
-        pair.event("admission", node=node, **json.loads(result.stdout))
+        counts = json.loads(result.stdout)
+        pair.event("admission", node=node, **counts)
+        for name in ("s3", "peer"):
+            require(counts[name]["rejections"] == 0, f"{node} {name} rejected traffic")
 
 
-def run(pair, count):
+def run(pair, count, full=False):
+    def measure(phase):
+        return capacity.measure(pair, phase) if full else nullcontext()
+
     def start(backend, bootstrap=False):
         require(not pair.processes, "stop both peers before switching catalogs")
         pair.catalog_backend = backend
@@ -173,14 +180,18 @@ def run(pair, count):
     for bucket in buckets:
         clients[0].create_bucket(Bucket=bucket)
 
-    def write(first):
+    def write(first, end):
         budget = Admission(initial_tokens=0)
-        for i in range(first, count, 2):
+        for i in range(first, end, 2):
             budget.acquire()
             key, data = fixture(i)
             clients[i % 2].put_object(Bucket=buckets[i % 16], Key=key, Body=data)
             if i % 1000 == 0:
                 pair.event("put_progress", index=i)
+
+    def fill(begin, end):
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(write, (begin, begin + 1), (end, end)))
 
     # One access key, independent per-server admission. No retry on 503.
     sentinel_key, sentinel = fixture(0)
@@ -200,42 +211,62 @@ def run(pair, count):
         pair.event("catalog_switched", backend=backend)
 
     with observe(pair, buckets[0], sentinel):
-        with ThreadPoolExecutor(2) as pool:
-            list(pool.map(write, (2, 1)))
+        with measure("ingest"):
+            if full:
+                fill(1, capacity.AGED_OBJECTS)
+                hashes = capacity.age(pair, fixture)
+                fill(capacity.AGED_OBJECTS, count)
+            else:
+                fill(1, count)
+                hashes = [hashlib.sha256(fixture(i)[1]).hexdigest() for i in range(16)]
+                require(pair.control_ok("a", "age-scrub", *hashes), "failed to age location records")
         pair.event("catalog_written", objects=count, buckets=len(buckets))
         memory(pair, "loaded")
-        hashes = [hashlib.sha256(fixture(i)[1]).hexdigest() for i in range(16)]
-        require(pair.control_ok("a", "age-scrub", *hashes), "failed to age location records")
-        result = multipart(pair, clients, buckets[0])
-        memory(pair, "published")
-        readback(clients, buckets[0], *result)
-        pair.event("multipart_verified", nodes=NODE_IDS)
-        pair.wait("fenced scrubs", lambda: pair.control_ok("a", "scrubbed", *hashes))
+        with measure("multipart"):
+            result = multipart(pair, clients, buckets[0])
+            memory(pair, "published")
+            readback(clients, buckets[0], *result)
+            pair.event("multipart_verified", nodes=NODE_IDS)
+        if full:
+            with measure("scrub"):
+                capacity.verify_scrubs(pair, hashes)
+        else:
+            pair.wait("fenced scrubs", lambda: pair.control_ok("a", "scrubbed", *hashes))
         pair.event("scrubs_verified", copies=2 * len(hashes))
-        for node in NODE_IDS:
-            minimum = pair.journal_index(node)
-            require(pair.control_ok(node, "checkpoint", str(minimum)), "checkpoint failed")
-            stats = pair.catalog(node)
-            require(stats["base_op_number"] >= minimum and stats["rows"] >= count,
-                    "incomplete checkpoint")
-            pair.event("checkpoint", node=node, **stats)
+        with measure("checkpoint"):
+            for node in NODE_IDS:
+                minimum = pair.journal_index(node)
+                require(pair.control_ok(node, "checkpoint", str(minimum)), "checkpoint failed")
+                stats = pair.catalog(node)
+                pair.event("checkpoint", node=node, **stats)
+                require(stats["base_op_number"] >= minimum and stats["rows"] >= count,
+                        "incomplete checkpoint")
 
+    if full:
+        with measure("idle"):
+            capacity.idle(pair)
     admission(pair)
-    for node in NODE_IDS:
-        pair.stop(node, crash=True)
-    start("disk")
-    memory(pair, "rejoined")
-    readback(clients, buckets[0], *result)
+    with measure("recovery"):
+        if full:
+            sentinel = capacity.stale_rejoin(pair, clients, buckets[0])
+        else:
+            for node in NODE_IDS:
+                pair.stop(node, crash=True)
+            start("disk")
+        memory(pair, "rejoined")
 
     def check_all(client):
         budget = Admission()
         for i in range(count):
             budget.acquire()
             key, data = fixture(i)
-            require(get(client, buckets[i % 16], key) == data, "cold readback mismatch")
+            expected = sentinel if i == 0 else data
+            require(get(client, buckets[i % 16], key) == expected, "cold readback mismatch")
 
-    with ThreadPoolExecutor(2) as pool:
-        list(pool.map(check_all, clients))
+    with measure("readback"), observe(pair, buckets[0], sentinel) if full else nullcontext():
+        readback(clients, buckets[0], *result)
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(check_all, clients))
     memory(pair, "verified")
     admission(pair)
     pair.event("cold_readback_verified", objects_per_peer=count + 1, nodes=NODE_IDS)
@@ -244,15 +275,20 @@ def run(pair, count):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cgroup-parent", type=Path, required=True)
-    parser.add_argument("--objects", type=int, default=5500)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--objects", type=int, default=5500)
+    group.add_argument("--capacity", action="store_true",
+                       help="28,583 small objects, one multipart, 4,136 jobs and stale rejoin")
     args = parser.parse_args()
+    if args.capacity:
+        args.objects = capacity.TARGET_OBJECTS - 1
     if args.objects < 16:
         parser.error("need at least one object per bucket")
     with tempfile.TemporaryDirectory(prefix="ess-catalog-") as directory:
         pair = MirrorPair(Path(directory), 90, checkpoints=True, catalog_backend="maps",
                           cgroup_parent=args.cgroup_parent)
         try:
-            run(pair, args.objects)
+            run(pair, args.objects, args.capacity)
         except Exception as error:
             if isinstance(error, ClientError):
                 pair.event("s3_error", operation=error.operation_name,

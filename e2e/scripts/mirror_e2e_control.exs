@@ -117,6 +117,59 @@ case System.argv() do
     {result, _} = :erpc.call(target, Code, :eval_string, [source, bindings], timeout)
     unless result == true, do: System.halt(1)
 
+  ["scrub-progress" | hashes] when hashes != [] ->
+    # Scan the job queue once per poll. Retain only assignment states in the
+    # controller so the replica never has to construct a whole-queue result.
+    wanted = MapSet.new(hashes)
+    true = MapSet.size(wanted) == length(hashes)
+
+    assignments =
+      Stream.unfold(nil, fn
+        :done ->
+          nil
+
+        cursor ->
+          {:ok, %{jobs: jobs, next_cursor: next}} =
+            :erpc.call(
+              target,
+              ExStorageService.Metadata.JobStore,
+              :list_page,
+              [cursor, 100, [consistency: :strong]],
+              5_000
+            )
+
+          if next && next == cursor, do: raise("scrub job cursor did not advance")
+          {jobs, next || :done}
+      end)
+      |> Stream.flat_map(& &1)
+      |> Stream.filter(&(&1.kind == :scrub and MapSet.member?(wanted, &1.payload.hash)))
+      |> Enum.reduce(%{}, fn job, acc ->
+        node = job.payload.target_node_id
+        key = {job.payload.hash, node}
+        true = node in ["a", "b"] and job.payload.target_node_generation == 1
+        if Map.has_key?(acc, key), do: raise("duplicate scrub assignment")
+
+        if job.state == :completed do
+          true = job.owner_node == node and job.owner_generation == 1
+
+          true =
+            is_integer(job.fencing_token) and job.fencing_token > 0 and job.lease_until_ms == 0
+        end
+
+        Map.put(acc, key, job.state)
+      end)
+
+    counts = Enum.frequencies(Map.values(assignments))
+
+    %{
+      expected: 2 * MapSet.size(wanted),
+      seen: map_size(assignments),
+      completed: Map.get(counts, :completed, 0),
+      failed: Map.get(counts, :failed, 0)
+    }
+    |> JSON.encode!()
+    |> IO.puts()
+
   ["peer_cookie", peer, action] ->
     cookie =
       case action do
