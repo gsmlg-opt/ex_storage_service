@@ -18,12 +18,17 @@ on:
         required: false
         type: boolean
         default: false
+      upgrade:
+        description: Check the v0.10.11 to Concord 3.4.0 image transition
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: mirror-catalog-${{ github.ref }}
+  group: mirror-catalog-${{ github.ref }}-${{ (inputs.capacity || contains(github.event.pull_request.title, '[mirror-capacity]')) && 'capacity' || 'standard' }}
   cancel-in-progress: true
 
 jobs:
@@ -81,6 +86,22 @@ jobs:
               e2e/scripts/index_concord316_probe.exs "$mode" "$root/$mode.json"
             jq -e '{status, versions, acceptance_promotion} | select(.status == "diagnostic_completed" and .acceptance_promotion == false)' "$root/$mode.json"
           done
+      - name: Extract the pinned v0.10.11 and 1c4a4f9 OTP releases
+        if: inputs.upgrade || contains(github.event.pull_request.title, '[mirror-upgrade]')
+        shell: bash
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/ess-images.XXXXXXXX")
+          extract() (
+            set -euo pipefail
+            container=$(docker create "ghcr.io/gsmlg-dev/ess@sha256:$2")
+            trap 'docker rm -v "$container" >/dev/null' EXIT
+            mkdir "$root/$1"
+            docker cp "$container:/app/." "$root/$1/"
+          )
+          extract old 5cf788f3f939f48ef8aa2a76d18b9b6f20916c69721bb570d4eddf53310e63a6
+          extract candidate 45dc64a7875a2c0cc0948ed210b44848d02bab52e85b3057cbfbed60663e426d
+          echo "images=$root" >> "$GITHUB_OUTPUT"
+        id: pinned
       - name: Verify disk catalog recovery and signed S3 requests in isolated cgroups
         shell: bash
         run: |
@@ -91,4 +112,5 @@ jobs:
             -p Delegate=memory -p DelegateSubgroup=controller \
             --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="TMPDIR=$RUNNER_TEMP" \
             --setenv="ERL_FLAGS=$ERL_FLAGS" --setenv="LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" \
-            /bin/bash e2e/scripts/mirror_cgroup.sh ${{ (inputs.capacity || contains(github.event.pull_request.title, '[mirror-capacity]')) && '--capacity' || '' }}
+            /bin/bash e2e/scripts/mirror_cgroup.sh "${{ steps.pinned.outputs.images }}" \
+               ${{ (inputs.capacity || contains(github.event.pull_request.title, '[mirror-capacity]')) && '--capacity' || '' }}

@@ -7,5 +7,10 @@ leaf=$(awk -F: '$1 == 0 {print $3}' /proc/self/cgroup)
 parent="/sys/fs/cgroup${leaf%/controller}"
 [[ -O "$parent/cgroup.subtree_control" && -z "$(cat "$parent/cgroup.procs")" ]]
 echo +memory > "$parent/cgroup.subtree_control"
+images=$1
+shift
+if [[ -n "$images" ]]; then
+  python3 e2e/run_mirror_upgrade.py --cgroup-parent "$parent" --images "$images"
+fi
 python3 e2e/run_mirror_acceptance.py --cgroup-parent "$parent" --checkpoints --catalog-backend disk
 python3 e2e/run_mirror_catalog.py --cgroup-parent "$parent" "$@"
