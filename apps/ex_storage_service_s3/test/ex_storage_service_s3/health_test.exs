@@ -4,6 +4,21 @@ defmodule ExStorageServiceS3.HealthTest do
 
   alias ExStorageServiceS3.Router
 
+  defmodule MirrorStub do
+    use GenServer
+
+    def start_link(response) do
+      GenServer.start_link(__MODULE__, response, name: Concord.Engine.Mirror.Coordinator)
+    end
+
+    @impl true
+    def init(response), do: {:ok, response}
+
+    @impl true
+    def handle_call({:routing_status, _deadline}, _from, response),
+      do: {:reply, response, response}
+  end
+
   setup do
     health = Application.get_env(:ex_storage_service_s3, :health_options)
     status = Application.get_env(:ex_storage_service_s3, :status_options)
@@ -25,6 +40,27 @@ defmodule ExStorageServiceS3.HealthTest do
 
     assert conn.status == 200
     assert JSON.decode!(conn.resp_body) == %{"status" => "ok"}
+  end
+
+  test "a routing timeout rejects a PUT with a bounded reason and the S3 error contract" do
+    mirror({:error, :timeout})
+    conn = Router.call(conn(:put, "/bucket/object", "payload"), Router.init([]))
+    assert conn.status == 503
+    assert conn.halted
+    assert Plug.Conn.get_resp_header(conn, "x-ess-mirror-reason") == ["metadata_timeout"]
+    assert [_] = Plug.Conn.get_resp_header(conn, "x-amz-request-id")
+    assert conn.resp_body =~ "<Code>ServiceUnavailable</Code>"
+    refute conn.resp_body =~ "Mirror is recovering"
+    assert request("/health").status == 200
+  end
+
+  test "a fenced HEAD is bodyless and cannot disclose a peer identity" do
+    mirror({:ok, %{state: :recovering, armed: false, peer_armed: true, leader: :hidden@peer}})
+    conn = Router.call(conn(:head, "/bucket/object"), Router.init([]))
+    assert conn.status == 503
+    assert conn.resp_body == ""
+    assert Plug.Conn.get_resp_header(conn, "x-ess-mirror-reason") == ["mirror_unarmed"]
+    refute inspect(conn.resp_headers) =~ "hidden"
   end
 
   test "readiness returns 200 only when metadata and data are ready" do
@@ -84,6 +120,13 @@ defmodule ExStorageServiceS3.HealthTest do
       |> Router.call(Router.init([]))
 
     assert conn.status == 403
+  end
+
+  defp mirror(response) do
+    previous = Application.get_env(:concord, :mirror)
+    on_exit(fn -> restore_env(:concord, :mirror, previous) end)
+    start_supervised!({MirrorStub, response})
+    Application.put_env(:concord, :mirror, true)
   end
 
   defp request(path) do

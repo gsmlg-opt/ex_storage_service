@@ -11,13 +11,23 @@ defmodule ExStorageService.Cluster.Readiness do
 
   @spec check(keyword()) :: {:ok, map()} | {:error, term()}
   def check(opts \\ []) do
+    # Keep the legacy error for quorum and startup callers.
+    case probe(opts) do
+      {:error, {:mirror_not_ready, _flags}} -> {:error, :mirror_not_ready}
+      result -> result
+    end
+  end
+
+  @doc "Use one routing decision for admission and its diagnostic flags."
+  @spec probe(keyword()) :: {:ok, map()} | {:error, term()}
+  def probe(opts \\ []) do
     timeout = Keyword.get(opts, :timeout, @default_timeout)
 
     case metadata_status(opts, timeout) do
       {:ok, %{state: _, leader: _} = status} ->
         case mirror_write_quorum(status) do
           {:ok, _} -> {:ok, status}
-          error -> error
+          {:error, :mirror_not_ready} -> {:error, {:mirror_not_ready, mirror_flags(status)}}
         end
 
       {:ok, %{cluster: %{status: :normal, primary_id: primary_id}} = status}
@@ -29,8 +39,32 @@ defmodule ExStorageService.Cluster.Readiness do
 
       {:error, reason} ->
         {:error, reason}
+
+      _other ->
+        {:error, :invalid_check_result}
     end
   end
+
+  @doc "Only public routing flags, without identities, journal positions or backend details."
+  @spec mirror_flags(map()) :: map()
+  def mirror_flags(status) do
+    status
+    |> Map.take([:state, :armed, :peer_armed])
+    |> Map.filter(fn
+      {:state, state} -> state in [:mirrored, :recovering, :degraded]
+      {key, value} -> key in [:armed, :peer_armed] and is_boolean(value)
+    end)
+  end
+
+  @doc "Bounded labels for failed Mirror metadata admission."
+  @spec rejection_reason(term()) :: atom()
+  def rejection_reason(:timeout), do: :metadata_timeout
+  def rejection_reason({:timeout, _}), do: :metadata_timeout
+  def rejection_reason({:mirror_not_ready, %{armed: false}}), do: :mirror_unarmed
+  def rejection_reason({:mirror_not_ready, %{state: :recovering}}), do: :mirror_recovering
+  def rejection_reason({:mirror_not_ready, _}), do: :mirror_not_ready
+  def rejection_reason(:mirror_not_ready), do: :mirror_not_ready
+  def rejection_reason(_), do: :metadata_unavailable
 
   defp metadata_status(opts, timeout) do
     cond do
@@ -47,8 +81,12 @@ defmodule ExStorageService.Cluster.Readiness do
 
   @doc "Number of physical stores required for a write in the local mirror state."
   @spec mirror_write_quorum(map()) :: {:ok, 1 | 2} | {:error, :mirror_not_ready}
-  def mirror_write_quorum(%{state: :mirrored, leader: leader}) when not is_nil(leader),
-    do: {:ok, 2}
+  def mirror_write_quorum(%{state: :mirrored, leader: leader} = status) when not is_nil(leader) do
+    # Older status providers omit these flags. Honor any explicit fence.
+    if Map.get(status, :armed, true) == true and Map.get(status, :peer_armed, true) == true,
+      do: {:ok, 2},
+      else: {:error, :mirror_not_ready}
+  end
 
   def mirror_write_quorum(%{state: state, armed: true, leader: leader})
       when state in [:recovering, :degraded] and leader == node(),

@@ -4,9 +4,9 @@ defmodule ExStorageServiceCluster.BlobHandler do
   import Plug.Conn
 
   alias ExStorageService.BlobStore.LocalCAS
-  alias ExStorageService.Cluster.{MirrorMaintenance, ReplicaAck}
+  alias ExStorageService.Cluster.{MirrorInventory, MirrorMaintenance, ReplicaAck}
   alias ExStorageService.Storage.Multipart
-  alias ExStorageServiceCluster.InternalAuth
+  alias ExStorageServiceCluster.{InternalAuth, Inventory}
 
   @read_length 262_144
   @telemetry_prefix [:ex_storage_service, :cluster, :blob_transport]
@@ -82,6 +82,59 @@ defmodule ExStorageServiceCluster.BlobHandler do
     end
   end
 
+  def inventory(conn, hash, opts) do
+    with :ok <- LocalCAS.validate_hash(hash),
+         [] <- get_req_header(conn, "transfer-encoding"),
+         [] <- get_req_header(conn, "range"),
+         {:ok, length} <- declared_size(conn, Inventory.max_bytes()),
+         {:ok, claims} <- authenticate(conn, hash, length, opts) do
+      receive_inventory(conn, hash, length, claims.request_id, opts)
+    else
+      {:error, :entity_too_large} ->
+        error(conn, 413, "inventory too large")
+
+      {:error, reason} when reason in [:invalid_hash, :missing_length, :invalid_length] ->
+        error(conn, 400, "invalid inventory")
+
+      {:error, _} ->
+        error(conn, 401, "unauthorized")
+
+      _ ->
+        error(conn, 400, "invalid inventory")
+    end
+  end
+
+  defp receive_inventory(conn, hash, length, request_id, opts) do
+    limit = Inventory.max_bytes() + 1
+
+    with {:ok, body, conn} <-
+           read_body(conn,
+             length: limit,
+             read_length: limit,
+             read_timeout: Keyword.get(opts, :read_timeout, 60_000)
+           ),
+         true <- byte_size(body) == length and Inventory.digest(body) == hash,
+         {:ok, entries} <- Inventory.decode(body) do
+      result = MirrorInventory.verify(entries, blob_store(opts), blob_store_opts(opts))
+      inventory_response(conn, result, hash, request_id, opts)
+    else
+      _ -> error(conn, 400, "invalid inventory", request_id)
+    end
+  end
+
+  defp inventory_response(conn, result, hash, request_id, opts)
+       when result in [:ok, {:error, :inventory_mismatch}] do
+    conn
+    |> ack_request(request_id)
+    |> put_resp_header("x-ess-node-id", to_string(Keyword.fetch!(opts, :node_id)))
+    |> put_resp_header("x-ess-node-generation", to_string(Keyword.get(opts, :node_generation, 1)))
+    |> put_resp_header("x-ess-inventory-sha256", hash)
+    |> send_resp(if(result == :ok, do: 200, else: 409), "")
+  end
+
+  defp inventory_response(conn, _result, _hash, request_id, _opts),
+    do: error(conn, 500, "inventory unavailable", request_id)
+
   def head(conn, hash, opts) do
     started_at = System.monotonic_time()
 
@@ -150,12 +203,19 @@ defmodule ExStorageServiceCluster.BlobHandler do
     emit_stop(:delete_blob, started_at, conn, 0, hash)
   end
 
+  defp inventory_capability(conn, opts) do
+    if opts[:allow_inventory],
+      do: put_resp_header(conn, "x-ess-mirror-inventory", "1"),
+      else: conn
+  end
+
   def health(conn, opts) do
     with {:ok, claims} <- authenticate(conn, @health_hash, "-", opts) do
       case storage_ready(opts, claims.request_id) do
         :ok ->
           conn
           |> ack_request(claims.request_id)
+          |> inventory_capability(opts)
           |> put_resp_header("x-ess-node-id", to_string(Keyword.fetch!(opts, :node_id)))
           |> put_resp_header(
             "x-ess-node-generation",

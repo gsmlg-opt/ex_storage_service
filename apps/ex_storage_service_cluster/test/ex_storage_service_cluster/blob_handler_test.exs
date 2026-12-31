@@ -5,7 +5,7 @@ defmodule ExStorageServiceCluster.BlobHandlerTest do
   import Plug.Test
 
   alias ExStorageService.BlobStore.LocalCAS
-  alias ExStorageServiceCluster.{BlobHandler, InternalAuth, Router}
+  alias ExStorageServiceCluster.{BlobHandler, InternalAuth, Inventory, Router}
 
   @secret "phase5-test-secret-at-least-32-bytes"
   @moduletag :tmp_dir
@@ -60,6 +60,57 @@ defmodule ExStorageServiceCluster.BlobHandlerTest do
     second = request(:put, hash, data, byte_size(data), opts)
     assert second.status == 200
     assert {:ok, %{size: 22}} = LocalCAS.stat(hash, opts[:blob_store_opts])
+  end
+
+  test "mirror inventory authenticates a bounded manifest and checks the last copy", %{opts: opts} do
+    entries =
+      for body <- ["first", "second"] do
+        hash = sha256(body)
+        assert request(:put, hash, body, byte_size(body), opts).status == 200
+        %{hash: hash, size: byte_size(body)}
+      end
+
+    assert {:ok, body} = Inventory.encode(entries)
+    assert {:ok, ^entries} = Inventory.decode(body)
+    assert Router.call(inventory_conn(body), opts).status == 404
+    opts = Keyword.put(opts, :allow_inventory, true)
+    signed = inventory_conn(body)
+    response = Router.call(signed, opts)
+    assert response.status == 200
+    assert get_resp_header(response, "x-ess-node-id") == ["data-a"]
+    assert get_resp_header(response, "x-ess-node-generation") == ["7"]
+    assert get_resp_header(response, "x-ess-inventory-sha256") == [sha256(body)]
+    assert Router.call(signed, opts).status == 401
+
+    last = List.last(entries)
+    assert {:ok, wrong_size} = Inventory.encode([%{last | size: 0}])
+    assert Router.call(inventory_conn(wrong_size), opts).status == 409
+    path = LocalCAS.blob_path(last.hash, opts[:blob_store_opts])
+    File.write!(path, "broken")
+    assert Router.call(inventory_conn(body), opts).status == 409
+    File.rm!(path)
+    assert Router.call(inventory_conn(body), opts).status == 409
+
+    assert Router.call(inventory_conn(body), Keyword.put(opts, :blob_store, FailingStore)).status ==
+             500
+  end
+
+  test "inventory rejects oversized, malformed or substituted records", %{opts: opts} do
+    opts = Keyword.put(opts, :allow_inventory, true)
+    entry = %{hash: sha256("a"), size: 1}
+    assert {:ok, body} = Inventory.encode([entry])
+    assert {:ok, boundary} = Inventory.encode(List.duplicate(%{entry | size: 65_536}, 32))
+    assert byte_size(boundary) == 1152
+
+    assert {:error, :invalid_inventory} =
+             Inventory.encode([%{entry | hash: String.upcase(entry.hash)}])
+
+    assert {:error, :invalid_inventory} = Inventory.encode(List.duplicate(entry, 33))
+    assert {:error, :invalid_inventory} = Inventory.encode([%{entry | size: 65_537}])
+    assert Router.call(inventory_conn(:binary.copy(body, 33)), opts).status == 413
+    assert Router.call(inventory_conn(<<0::256, 65_537::32>>), opts).status == 400
+    assert Router.call(inventory_conn(<<0>>), opts).status == 400
+    assert Router.call(inventory_conn(<<0::288>>, sha256(body)), opts).status == 400
   end
 
   test "an authenticated mirror PUT repairs invalid bytes at its content hash", %{opts: opts} do
@@ -311,6 +362,22 @@ defmodule ExStorageServiceCluster.BlobHandlerTest do
     assert {:ok, %{offset: 6, length: 4}} = BlobHandler.parse_range("bytes=-4", 10)
     assert {:error, :invalid_range} = BlobHandler.parse_range("bytes=10-11", 10)
     assert {:error, :invalid_range} = BlobHandler.parse_range("bytes=1-2,4-5", 10)
+  end
+
+  defp inventory_conn(body, digest \\ nil) do
+    hash = digest || sha256(body)
+    path = "/internal/v1/mirror/inventory/" <> hash
+
+    headers =
+      InternalAuth.sign(:post, hash, byte_size(body), @secret,
+        path: path,
+        request_id: request_id()
+      )
+
+    :post
+    |> conn(path, body)
+    |> put_req_header("content-length", Integer.to_string(byte_size(body)))
+    |> put_headers(headers)
   end
 
   defp request(method, hash, body, size, opts, auth_opts \\ []) do

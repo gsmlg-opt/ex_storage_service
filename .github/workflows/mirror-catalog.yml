@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       upgrade:
-        description: Check the v0.10.11 to Concord 3.4.0 image transition
+        description: Upgrade both pinned OTP releases to this checkout in disposable cgroups
         required: false
         type: boolean
         default: false
@@ -86,7 +86,7 @@ jobs:
               e2e/scripts/index_concord316_probe.exs "$mode" "$root/$mode.json"
             jq -e '{status, versions, acceptance_promotion} | select(.status == "diagnostic_completed" and .acceptance_promotion == false)' "$root/$mode.json"
           done
-      - name: Extract the pinned v0.10.11 and 1c4a4f9 OTP releases
+      - name: Build this checkout and extract the pinned v0.10.11 and 1c4a4f9 releases
         if: inputs.upgrade || contains(github.event.pull_request.title, '[mirror-upgrade]')
         shell: bash
         run: |
@@ -99,7 +99,8 @@ jobs:
             docker cp "$container:/app/." "$root/$1/"
           )
           extract old 5cf788f3f939f48ef8aa2a76d18b9b6f20916c69721bb570d4eddf53310e63a6
-          extract candidate 45dc64a7875a2c0cc0948ed210b44848d02bab52e85b3057cbfbed60663e426d
+          extract previous 45dc64a7875a2c0cc0948ed210b44848d02bab52e85b3057cbfbed60663e426d
+          mix release ess --path "$root/candidate" --overwrite
           echo "images=$root" >> "$GITHUB_OUTPUT"
         id: pinned
       - name: Verify disk catalog recovery and signed S3 requests in isolated cgroups

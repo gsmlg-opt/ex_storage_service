@@ -12,7 +12,7 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
   alias ExStorageService.BlobStore.{LocalCAS, Source, StagedBlob}
   alias ExStorageService.Cluster.{BlobDescriptor, ReplicaAck}
   alias ExStorageService.HTTPClient
-  alias ExStorageServiceCluster.InternalAuth
+  alias ExStorageServiceCluster.{InternalAuth, Inventory}
   alias HTTP.{AbortController, Headers, Response}
 
   @telemetry_prefix [:ex_storage_service, :cluster, :blob_transport]
@@ -66,11 +66,8 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
                method: :post,
                headers: [{"content-length", "0"} | headers],
                body: ""
-             ),
-           {:ok, ack} <- decode_ack(response, descriptor, request_id) do
-        if header(response, "x-ess-request-id") == {:ok, request_id},
-          do: {:ok, ack},
-          else: {:error, :invalid_replica_ack}
+             ) do
+        decode_ack(response, descriptor, request_id)
       end
 
     outcome =
@@ -178,6 +175,55 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
 
   @impl true
   def health(context, node, opts \\ []) do
+    with {:ok, _response} <- health_response(context, node, opts), do: :ok
+  end
+
+  @impl true
+  def inventory_protocol(context, node, opts) do
+    with {:ok, response} <- health_response(context, node, opts) do
+      case Headers.get_all(response.headers, "x-ess-mirror-inventory") do
+        [] -> {:ok, :individual}
+        ["1"] -> {:ok, :batch}
+        _ -> {:error, :unsupported_inventory}
+      end
+    end
+  end
+
+  @impl true
+  def verify_inventory(context, node, entries, opts) do
+    request_id = Keyword.get_lazy(opts, :request_id, &request_id/0)
+
+    with {:ok, body} <- Inventory.encode(entries),
+         digest = Inventory.digest(body),
+         path = "/internal/v1/mirror/inventory/" <> digest,
+         {:ok, headers} <-
+           signed_headers(:post, digest, byte_size(body), context, opts,
+             path: path,
+             request_id: request_id
+           ),
+         {:ok, response} <-
+           request(node, path, opts,
+             method: :post,
+             headers: [{"content-length", Integer.to_string(byte_size(body))} | headers],
+             body: body
+           ) do
+      decode_inventory(response, request_id, node, digest)
+    end
+  end
+
+  defp decode_inventory(%Response{status: status} = response, request_id, node, digest)
+       when status in [200, 409] do
+    with {:ok, ^digest} <- header(response, "x-ess-inventory-sha256"),
+         :ok <- validate_peer(response, request_id, node) do
+      if status == 200, do: :ok, else: {:error, :inventory_mismatch}
+    else
+      _ -> {:error, :invalid_inventory_response}
+    end
+  end
+
+  defp decode_inventory(response, _, _, _), do: response_error(response)
+
+  defp health_response(context, node, opts) do
     path = "/internal/v1/health"
     request_id = Keyword.get_lazy(opts, :request_id, &request_id/0)
 
@@ -189,7 +235,7 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
          {:ok, response} <-
            request(node, path, opts, method: :head, headers: headers),
          :ok <- decode_health(response, request_id, node) do
-      :ok
+      {:ok, response}
     end
   end
 
@@ -421,7 +467,8 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
   defp upload_options(_context, opts), do: opts
 
   defp decode_ack(%Response{status: 200} = response, descriptor, request_id) do
-    with {:ok, node_id} <- header(response, "x-ess-node-id"),
+    with {:ok, ^request_id} <- header(response, "x-ess-request-id"),
+         {:ok, node_id} <- header(response, "x-ess-node-id"),
          {:ok, generation} <- header_integer(response, "x-ess-node-generation"),
          {:ok, hash} <- header(response, "x-ess-blob-sha256"),
          {:ok, size} <- header_integer(response, "x-ess-blob-size"),
@@ -471,7 +518,12 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
   defp decode_delete(%Response{status: status}) when status in [200, 204, 404], do: :ok
   defp decode_delete(response), do: response_error(response)
 
-  defp decode_health(%Response{status: 200} = response, request_id, node) do
+  defp decode_health(%Response{status: 200} = response, request_id, node),
+    do: validate_peer(response, request_id, node)
+
+  defp decode_health(response, _request_id, _node), do: response_error(response)
+
+  defp validate_peer(response, request_id, node) do
     with {:ok, ^request_id} <- header(response, "x-ess-request-id"),
          {:ok, node_id} <- header(response, "x-ess-node-id"),
          true <- node_id == Map.fetch!(node, :node_id),
@@ -482,8 +534,6 @@ defmodule ExStorageServiceCluster.Transport.HTTP do
       _other -> {:error, :invalid_health_response}
     end
   end
-
-  defp decode_health(response, _request_id, _node), do: response_error(response)
 
   defp validate_expected_head(info, opts) do
     expected = %{

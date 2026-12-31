@@ -27,9 +27,9 @@ defmodule ExStorageService.Cluster.Health do
   def readiness(opts \\ []) do
     metadata =
       opts
-      |> Keyword.get(:metadata_checker, &Readiness.check/1)
+      |> Keyword.get(:metadata_checker, &Readiness.probe/1)
       |> safe_check(opts)
-      |> component()
+      |> metadata_component()
 
     data =
       opts
@@ -119,6 +119,11 @@ defmodule ExStorageService.Cluster.Health do
   catch
     _kind, _reason -> {:error, :check_failed}
   end
+
+  defp metadata_component({:error, {:mirror_not_ready, flags}} = result) when is_map(flags),
+    do: Map.merge(component(result), Readiness.mirror_flags(flags))
+
+  defp metadata_component(result), do: component(result)
 
   defp component({:ok, _details}), do: %{ready: true}
   defp component({:error, reason}), do: %{ready: false, reason: reason_string(reason)}

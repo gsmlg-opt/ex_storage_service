@@ -10,20 +10,36 @@ import sys
 
 
 PACKAGES = ("concord", "viewstamped_replication", "ex_turso")
-VERIFIED_VERSION = "3.4.0"
+VERIFIED_VERSION = "3.4.1"
 # Hex inner/package checksums for the independently verified published cohort.
 VERIFIED_CHECKSUMS = {
     "concord": (
-        "3e3be5721cabf5be9448c14f35631b043feec3b381e4740951fccffeeb1fe7b2",
-        "4a64cacca6ac0b9c1cddc2d9065fa38b7328bd2eae77375b039432880ae363de"),
+        "d556bc14ad634f716bbcf756d0487bd2689e36af6d709d5d6c0c93f55f4596c8",
+        "27253530f7a16377fa663ab0a2fcab2ddeb28c7b0faf37040f38eebc0271ade5"),
     "viewstamped_replication": (
-        "d3c873f5da83c0f44706cf12854d7a284ddfb1fa4d7f08f6da71acc840664363",
-        "5454c819d81868460b819c64f35b7f46c4e45d282a321b0ef9ab3cede95b52bc"),
+        "cb3c32c844b15900db2896d65f5fe86f2f2a48f03a7fdcb679ecb99ffd7e6273",
+        "e6e878b22510799cdf5a2e722619c7746556f41faa54ff5238f140b9530b3691"),
     "ex_turso": (
-        "2de85a32678adfeefe320500d595c2a680aa2cb8c7ef34397d84fbb88a905f52",
-        "8a74dbe0cb8bd75264522340c97e7066fa7940e5ffbf76e9e17d754859dee871"),
+        "7219ad01802432ad0ebbbd38cbc295f6aa730a74e55f79af7d40f6c4db514b5c",
+        "c7f837190242c8ebfa586dda431e7dadf4ec9d03b275f0ce3fe8ae06dc85db19"),
 }
 VERIFIED_SOURCES = {
+    "concord/lib/concord/engine/mirror.ex":
+        "ef34ee17012806c9a0602980bc5fbbd00a0a6e2783153f727548865f5c39466e",
+    "concord/lib/concord/engine/mirror/checkpoint.ex":
+        "f4cb131af4f3b174e5434012492eda9e5a8feded33729c6545aa11d8827edd7c",
+    "concord/lib/concord/engine/mirror/coordinator.ex":
+        "c1e6779c1b44e5631e732605b3721516b0713a009563f9763487cfb0351b20bd",
+    "concord/lib/concord/engine/mirror/journal.ex":
+        "47273786181cc7019574ecaa52432a3ad0dd5165dd56b2be847125969c039d7a",
+    "concord/lib/concord/engine/mirror/replica.ex":
+        "170b66bf245e4d56df80f179e0cd0f5cfcda7afc140ca3be58e4a10cb21269f3",
+    "concord/lib/concord/engine/mirror/transfer.ex":
+        "a107952464b66450ce5c75964e72848bfa3ad33a659f7c269566e13b054ea6e6",
+    "viewstamped_replication/lib/viewstamped_replication/storage/checkpoint_stream.ex":
+        "5fe9fb2495aa3881c6eeeda081d7dc4ab57b290a7fc7b35237270ad04e63834c",
+    "viewstamped_replication/lib/viewstamped_replication/storage/generation.ex":
+        "bfa2dec875dd661e4fa8f28f12034bc84eb540f45e44a599cf0f1fd5f3965c0a",
     "viewstamped_replication/lib/viewstamped_replication/replica.ex":
         "bb62a681344538fee05a357082d0e87721deb5a3614c1344f07b4e2aa4e16541",
     "viewstamped_replication/lib/viewstamped_replication/protocol.ex":

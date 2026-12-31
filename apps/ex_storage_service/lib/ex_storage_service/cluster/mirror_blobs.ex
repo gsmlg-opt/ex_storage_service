@@ -13,11 +13,13 @@ defmodule ExStorageService.Cluster.MirrorBlobs do
   """
 
   alias ExStorageService.BlobStore.{LocalCAS, Source}
-  alias ExStorageService.Cluster.{BlobDescriptor, Node, ReplicaAck}
+  alias ExStorageService.Cluster.{BlobDescriptor, MirrorInventory, Node, ReplicaAck}
   alias ExStorageService.{Context, InstanceConfig}
   alias ExStorageService.Metadata.{BlobCatalog, Keys}
 
   @page_size 100
+  @max_workers 4
+  @inventory_limit MirrorInventory.max_size()
   @blob_prefix Keys.blob_prefix()
 
   def tracks_key?(key) when is_binary(key), do: String.starts_with?(key, @blob_prefix)
@@ -35,9 +37,12 @@ defmodule ExStorageService.Cluster.MirrorBlobs do
           :ok
 
         _ ->
+          transport = Application.fetch_env!(:ex_storage_service, :cluster_transport)
+
           with :ok <- transport_ready(),
-               {:ok, peer} <- recovery_peer(context, peer_endpoint) do
-            recover_page(context, peer, page)
+               {:ok, peer} <- recovery_peer(context, peer_endpoint),
+               {:ok, protocol} <- inventory_protocol(context, peer, transport) do
+            recover_page(context, peer, page, transport, protocol)
           end
       end
     end
@@ -75,31 +80,98 @@ defmodule ExStorageService.Cluster.MirrorBlobs do
       else: {:error, :mirror_blob_transport_unavailable}
   end
 
-  defp recover_page(context, peer, %{records: records, next_cursor: next_cursor}) do
-    with :ok <- recover_records(context, peer, records) do
-      next_page(context, peer, next_cursor)
+  defp inventory_protocol(context, peer, transport) do
+    cond do
+      not Code.ensure_loaded?(transport) ->
+        {:error, :mirror_blob_transport_unavailable}
+
+      function_exported?(transport, :inventory_protocol, 3) ->
+        transport.inventory_protocol(context, peer, [])
+
+      true ->
+        {:ok, :individual}
     end
   end
 
-  defp next_page(_context, _peer, nil), do: :ok
+  defp recover_page(context, peer, page, transport, protocol) do
+    with :ok <- recover_records(context, peer, page.records, transport, protocol) do
+      case page.next_cursor do
+        nil ->
+          :ok
 
-  defp next_page(context, peer, cursor) do
-    with {:ok, page} <- BlobCatalog.list_page(nil, cursor, @page_size) do
-      recover_page(context, peer, page)
-    end
-  end
-
-  defp recover_records(context, peer, records) do
-    transport = Application.fetch_env!(:ex_storage_service, :cluster_transport)
-
-    Enum.reduce_while(records, :ok, fn %{descriptor: descriptor}, :ok ->
-      descriptor = struct!(BlobDescriptor, Map.from_struct(descriptor))
-
-      case recover_blob(context, peer, descriptor, transport) do
-        :ok -> {:cont, :ok}
-        {:error, _reason} = error -> {:halt, error}
+        cursor ->
+          with {:ok, next} <- BlobCatalog.list_page(nil, cursor, @page_size) do
+            recover_page(context, peer, next, transport, protocol)
+          end
       end
+    end
+  end
+
+  # Each worker owns one small batch or one large transfer. Drain the linked
+  # workers before leaving the page so the recovery hook cannot return early.
+  # The transport retains its own connection and inactivity deadlines.
+  @doc false
+  def recover_records(context, peer, records, transport, protocol) do
+    started = System.monotonic_time()
+    concurrency = min(context.config.repair_concurrency, @max_workers)
+    result = verify_groups(context, peer, records, transport, protocol, concurrency)
+
+    :telemetry.execute(
+      [:ex_storage_service, :cluster, :mirror_inventory, :stop],
+      %{
+        duration: System.monotonic_time() - started,
+        objects: length(records),
+        workers: concurrency
+      },
+      %{protocol: protocol, outcome: if(result == :ok, do: :ok, else: :error)}
+    )
+
+    result
+  end
+
+  defp verify_groups(context, peer, records, transport, protocol, concurrency) do
+    records
+    |> Enum.map(&struct!(BlobDescriptor, Map.from_struct(&1.descriptor)))
+    |> MirrorInventory.groups(protocol)
+    |> Enum.chunk_every(concurrency)
+    |> Enum.reduce_while(:ok, fn groups, :ok ->
+      results =
+        groups
+        |> Enum.map(fn group ->
+          Task.async(fn -> recover_group(context, peer, group, transport, protocol) end)
+        end)
+        |> Task.await_many(:infinity)
+
+      if Enum.all?(results, &(&1 == :ok)),
+        do: {:cont, :ok},
+        else: {:halt, {:error, :mirror_blob_recovery_failed}}
     end)
+  end
+
+  defp recover_group(context, peer, [single], transport, protocol)
+       when protocol == :individual or single.size > @inventory_limit,
+       do: recover_blob(context, peer, single, transport)
+
+  defp recover_group(context, peer, group, transport, :batch) do
+    opts = Context.direct_blob_store_options(context)
+
+    with :ok <- MirrorInventory.verify(group, LocalCAS, opts),
+         :ok <- transport.verify_inventory(context, peer, group, []) do
+      :ok
+    else
+      # Recheck individually to find and repair missing or corrupt copies.
+      # Authentication, admission, identity and transport errors fail closed.
+      {:error, :inventory_mismatch} ->
+        Enum.reduce_while(group, :ok, fn descriptor, :ok ->
+          case recover_blob(context, peer, descriptor, transport) do
+            :ok -> {:cont, :ok}
+            error -> {:halt, error}
+          end
+        end)
+
+      _ ->
+        {:error, :mirror_blob_recovery_failed}
+    end
   end
 
   @doc false

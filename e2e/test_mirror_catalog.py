@@ -24,6 +24,47 @@ class MirrorCatalogTest(unittest.TestCase):
                                   "ready": {"status": 503, "metadata": False,
                                             "metadata_timeout": True, "data": True}})
 
+    def test_public_peer_flags_and_bounded_s3_reasons(self):
+        body = (b'{"checks":{"metadata":{"ready":false,"reason":"mirror_not_ready",'
+                b'"state":"recovering","armed":false,"peer_armed":true,"node":"private"},'
+                b'"data":{"ready":true}}}')
+        failed = HTTPError("http://127.0.0.1", 503, "", {}, BytesIO(body))
+        pair, client = Mock(), Mock()
+        pair.endpoint.return_value = "http://127.0.0.1"
+
+        def rejected(reason):
+            return catalog.ClientError({"Error": {"Code": "ServiceUnavailable"}, "ResponseMetadata": {
+                "HTTPStatusCode": 503, "HTTPHeaders": {"x-ess-mirror-reason": reason}}}, "ListBuckets")
+
+        client.list_buckets.side_effect = rejected("mirror_unarmed")
+        client.get_object.side_effect = rejected("private")
+        with patch.object(catalog.HTTP, "open", side_effect=failed):
+            result = catalog.probe(pair, "a", client, "bucket", b"sentinel")
+        self.assertEqual(result["list_reason"], "mirror_unarmed")
+        self.assertNotIn("get_reason", result)
+        self.assertNotIn("node", result["ready"])
+        self.assertEqual(result["ready"]["state"], "recovering")
+        self.assertFalse(result["ready"]["armed"])
+        self.assertTrue(result["ready"]["peer_armed"])
+
+    def test_failed_probes_do_not_replace_foreground_error_or_pass_alone(self):
+        with patch.object(catalog, "probe", return_value={"ready": 503}):
+            with self.assertRaisesRegex(ValueError, "PUT failed"):
+                with catalog.observe(Mock(), "bucket", b"body"):
+                    raise ValueError("PUT failed")
+            with self.assertRaisesRegex(AssertionError, "paired readiness"):
+                with catalog.observe(Mock(), "bucket", b"body"):
+                    pass
+
+    def test_one_failed_stream_cancels_the_other(self):
+        def work(number, stop):
+            if number == 1:
+                raise ValueError("original error")
+            self.assertTrue(stop.wait(1))
+
+        with self.assertRaisesRegex(ValueError, "original error"):
+            catalog.parallel((0, 1), work)
+
     @patch.object(catalog, "PARTS", 2)
     @patch.object(catalog, "PART_SIZE", 16)
     def test_completion_requires_final_document_and_multipart_etag(self):

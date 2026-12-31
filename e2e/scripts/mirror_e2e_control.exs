@@ -68,6 +68,41 @@ case System.argv() do
 
     routing |> Map.put(:recovery_tasks, hooks) |> JSON.encode!() |> IO.puts()
 
+  ["routing", operation] when operation in ["attach", "report"] ->
+    # Only the disposable test VM receives this handler. The one coordinator
+    # writes fixed-size counters without logging or copying any request.
+    source = """
+    event = [:concord, :mirror, :routing_status]
+    id = :ess_mirror_catalog_probe
+    fields = [:duration, :queue_duration, :local_duration, :peer_duration]
+
+    if operation == "attach" do
+      counters = :atomics.new(6, [])
+      handler = fn _, times, meta, ref ->
+        :atomics.add(ref, 1, 1)
+        if meta.outcome == :timeout, do: :atomics.add(ref, 2, 1)
+        Enum.each(Enum.with_index(fields, 3), fn {name, index} ->
+          value = Map.fetch!(times, name)
+          if value > :atomics.get(ref, index), do: :atomics.put(ref, index, value)
+        end)
+      end
+
+      :ok = :telemetry.attach(id, event, handler, counters)
+      %{}
+    else
+      [%{config: ref}] = Enum.filter(:telemetry.list_handlers(event), &(&1.id == id))
+      maximum = Map.new(Enum.with_index(fields, 3), fn {name, index} ->
+        {name, System.convert_time_unit(:atomics.get(ref, index), :native, :microsecond)}
+      end)
+      %{probes: :atomics.get(ref, 1), timeouts: :atomics.get(ref, 2), max_us: maximum}
+    end
+    """
+
+    {result, _} =
+      :erpc.call(target, Code, :eval_string, [source, [operation: operation]], timeout)
+
+    IO.puts(JSON.encode!(result))
+
   ["catalog"] ->
     %{checkpoint: %{catalog: catalog, last_error: nil} = checkpoint} =
       :erpc.call(target, Concord.Engine.Mirror, :checkpoint_status, [], 5_000)
@@ -80,7 +115,9 @@ case System.argv() do
       :history_count,
       :journal_entries,
       :wal_bytes,
-      :checkpoint_bytes
+      :checkpoint_bytes,
+      :interval_ms,
+      :in_progress
     ])
     |> Map.merge(Map.take(catalog, [:backend, :rows, :bytes, :live_bytes, :pinned]))
     |> JSON.encode!()

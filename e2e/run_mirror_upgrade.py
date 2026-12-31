@@ -1,4 +1,4 @@
-"""Offline Mirror transition between two extracted, digest-pinned ESS releases."""
+"""Offline Mirror transition from pinned releases to the proposed OTP release."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -49,7 +49,7 @@ def verify_upload(clients, args, expected, body):
 
 def exercise(pair, old, candidate, anchored):
     count = 128
-    pair.event("upgrade_start", anchored=anchored)
+    pair.event("upgrade_start", source=old.name, anchored=anchored)
     boot(pair, old, True)
     pair.seed("a")
     clients = [pair.client(n, request_checksum_calculation="when_required") for n in NODE_IDS]
@@ -102,7 +102,7 @@ def exercise(pair, old, candidate, anchored):
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(check, clients))
     admission(pair)
-    pair.event("upgrade_verified", anchored=anchored, objects_per_peer=count + 2)
+    pair.event("upgrade_verified", source=old.name, anchored=anchored, objects_per_peer=count + 2)
 
 
 def main():
@@ -110,12 +110,16 @@ def main():
     parser.add_argument("--cgroup-parent", type=Path, required=True)
     parser.add_argument("--images", type=Path, required=True)
     args = parser.parse_args()
-    old, candidate = (args.images / name for name in ("old", "candidate"))
-    require((old / "lib/concord-3.3.1").is_dir() and (candidate / "lib/concord-3.4.0").is_dir(),
-            "unexpected Concord versions in ESS images")
-    for anchored in (False, True):
+    legacy, previous, candidate = (args.images / name for name in ("old", "previous", "candidate"))
+    require((legacy / "lib/concord-3.3.1").is_dir() and
+            (previous / "lib/concord-3.4.0").is_dir() and
+            (candidate / "lib/concord-3.4.1").is_dir(),
+            "unexpected Concord versions in ESS releases")
+    for old, anchored, backend in ((legacy, False, None), (legacy, True, None),
+                                   (previous, True, "disk")):
         with tempfile.TemporaryDirectory(prefix="ess-upgrade-") as root:
-            pair = MirrorPair(Path(root), 90, checkpoints=anchored, cgroup_parent=args.cgroup_parent)
+            pair = MirrorPair(Path(root), 90, checkpoints=anchored, catalog_backend=backend,
+                              cgroup_parent=args.cgroup_parent)
             pair.env["ESS_SCRUB_ENABLED"] = "true"
             try:
                 exercise(pair, old, candidate, anchored)

@@ -335,8 +335,8 @@ enforces decoded object size.
   Defaults must start the existing standalone instance and both listeners.
   `ESS_DATA_ROOT` remains the compatibility fallback for split roots.
   `ESS_RA_ROOT` is retained as a legacy embedding compatibility value but is
-  not used by Concord 3. Require Concord `~> 3.4` with matching VSR/ExTurso
-  packages. The umbrella lock selects 3.4.0. Mirror appends WAL v2 frames even with checkpoints disabled
+  not used by Concord 3. Require Concord `~> 3.4.1` with matching VSR/ExTurso
+  packages. The umbrella lock selects 3.4.1. Mirror appends WAL v2 frames even with checkpoints disabled
   and retains command version 1. Keep `ESS_MIRROR_CHECKPOINT_ENABLED=false`
   by default. `ESS_MIRROR_CATALOG_BACKEND` defaults to `maps`. The `ordered`
   and `disk` backends require mirror mode and enabled checkpoints. Disk
