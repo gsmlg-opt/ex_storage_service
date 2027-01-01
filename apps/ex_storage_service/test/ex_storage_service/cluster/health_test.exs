@@ -3,6 +3,38 @@ defmodule ExStorageService.Cluster.HealthTest do
 
   alias ExStorageService.Cluster.Health
 
+  defmodule Recovering do
+    def status(_opts) do
+      {:ok,
+       %{state: :recovering, armed: false, peer_armed: true, leader: :hidden@peer, index: 99}}
+    end
+  end
+
+  test "health exposes only routing flags and keeps the data failure independent" do
+    data = fn _ -> {:error, {:insufficient_healthy_nodes, %{internal: "hidden"}}} end
+    assert {:error, %{checks: checks}} = Health.readiness(backend: Recovering, data_checker: data)
+
+    assert checks.metadata == %{
+             ready: false,
+             reason: "mirror_not_ready",
+             state: :recovering,
+             armed: false,
+             peer_armed: true
+           }
+
+    assert checks.data == %{ready: false, reason: "insufficient_healthy_nodes"}
+  end
+
+  test "a metadata timeout can coexist with a successful data check" do
+    assert {:error, %{checks: checks}} =
+             Health.readiness(
+               metadata_checker: fn _ -> {:error, :timeout} end,
+               data_checker: fn _ -> {:ok, %{}} end
+             )
+
+    assert checks == %{metadata: %{ready: false, reason: "timeout"}, data: %{ready: true}}
+  end
+
   test "readiness requires both metadata and data checks" do
     ready = fn _opts -> {:ok, %{}} end
 

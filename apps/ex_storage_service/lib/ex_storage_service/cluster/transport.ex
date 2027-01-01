@@ -26,7 +26,11 @@ defmodule ExStorageService.Cluster.Transport do
               {:ok, ReplicaAck.t()} | {:error, term()}
   @callback compose_blob(Context.t(), node_ref(), BlobDescriptor.t(), String.t(), options()) ::
               {:ok, ReplicaAck.t()} | {:error, term()}
-  @optional_callbacks compose_blob: 5
+  @callback inventory_protocol(Context.t(), node_ref(), options()) ::
+              {:ok, :individual | :batch} | {:error, term()}
+  @callback verify_inventory(Context.t(), node_ref(), [BlobDescriptor.t()], options()) ::
+              :ok | {:error, term()}
+  @optional_callbacks compose_blob: 5, inventory_protocol: 3, verify_inventory: 4
   @callback head_blob(Context.t(), node_ref(), String.t(), options()) ::
               {:ok, blob_info()} | {:error, term()}
   @callback open_blob(Context.t(), node_ref(), String.t(), range(), options()) ::

@@ -28,6 +28,7 @@ defmodule ExStorageServiceCluster.Application do
         blob_store_opts: Keyword.fetch!(opts, :blob_store_opts),
         max_blob_size: Keyword.fetch!(opts, :max_blob_size),
         allow_compose: Keyword.get(opts, :allow_compose, false),
+        allow_inventory: Keyword.get(opts, :allow_inventory, false),
         repair_corrupt_blob: Keyword.get(opts, :repair_corrupt_blob, false),
         read_timeout: Keyword.get(opts, :read_timeout, 60_000)
       ]

@@ -12,12 +12,23 @@ on:
       - 'e2e/scripts/index_dependency_preflight.py'
       - '.github/workflows/mirror-catalog.yml'
   workflow_dispatch:
+    inputs:
+      capacity:
+        description: Run the 28,584-object Mirror recovery fixture
+        required: false
+        type: boolean
+        default: false
+      upgrade:
+        description: Upgrade both pinned OTP releases to this checkout in disposable cgroups
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: mirror-catalog-${{ github.ref }}
+  group: mirror-catalog-${{ github.ref }}-${{ (inputs.capacity || contains(github.event.pull_request.title, '[mirror-capacity]')) && 'capacity' || 'standard' }}
   cancel-in-progress: true
 
 jobs:
@@ -32,7 +43,8 @@ jobs:
           - arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    # One signed key per pair. Allow time for the existing admission budget.
+    timeout-minutes: ${{ (inputs.capacity || contains(github.event.pull_request.title, '[mirror-capacity]')) && 180 || 45 }}
     env:
       MIX_ENV: prod
       MIX_OS_CONCURRENCY_LOCK: '0'
@@ -65,6 +77,7 @@ jobs:
           mix deps.get --only prod --check-locked
           mix compile --warnings-as-errors
           python3 e2e/scripts/index_dependency_preflight.py
+          python3 -m unittest discover -s e2e -p 'test*mirror*.py'
       - name: Verify singleton and ESS transaction contracts
         run: |
           root="$(mktemp -d "$RUNNER_TEMP/ess-probes.XXXXXXXX")"
@@ -73,6 +86,23 @@ jobs:
               e2e/scripts/index_concord316_probe.exs "$mode" "$root/$mode.json"
             jq -e '{status, versions, acceptance_promotion} | select(.status == "diagnostic_completed" and .acceptance_promotion == false)' "$root/$mode.json"
           done
+      - name: Build this checkout and extract the pinned v0.10.11 and 1c4a4f9 releases
+        if: inputs.upgrade || contains(github.event.pull_request.title, '[mirror-upgrade]')
+        shell: bash
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/ess-images.XXXXXXXX")
+          extract() (
+            set -euo pipefail
+            container=$(docker create "ghcr.io/gsmlg-dev/ess@sha256:$2")
+            trap 'docker rm -v "$container" >/dev/null' EXIT
+            mkdir "$root/$1"
+            docker cp "$container:/app/." "$root/$1/"
+          )
+          extract old 5cf788f3f939f48ef8aa2a76d18b9b6f20916c69721bb570d4eddf53310e63a6
+          extract previous 45dc64a7875a2c0cc0948ed210b44848d02bab52e85b3057cbfbed60663e426d
+          mix release ess --path "$root/candidate" --overwrite
+          echo "images=$root" >> "$GITHUB_OUTPUT"
+        id: pinned
       - name: Verify disk catalog recovery and signed S3 requests in isolated cgroups
         shell: bash
         run: |
@@ -83,4 +113,5 @@ jobs:
             -p Delegate=memory -p DelegateSubgroup=controller \
             --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="TMPDIR=$RUNNER_TEMP" \
             --setenv="ERL_FLAGS=$ERL_FLAGS" --setenv="LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" \
-            /bin/bash e2e/scripts/mirror_cgroup.sh
+            /bin/bash e2e/scripts/mirror_cgroup.sh "${{ steps.pinned.outputs.images }}" \
+               ${{ (inputs.capacity || contains(github.event.pull_request.title, '[mirror-capacity]')) && '--capacity' || '' }}

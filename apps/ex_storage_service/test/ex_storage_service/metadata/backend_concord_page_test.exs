@@ -3,6 +3,24 @@ defmodule ExStorageService.Metadata.Backend.ConcordPageTest do
 
   alias ExStorageService.Metadata.Backend.Concord, as: ConcordBackend
 
+  test "a bounded span includes both endpoint prefixes and excludes neighboring keys" do
+    prefix = "test:concord-span:#{System.unique_integer([:positive, :monotonic])}:"
+    keys = for i <- 1..4, j <- 1..2, do: "#{prefix}#{i}:#{j}"
+    on_exit(fn -> Enum.each(keys, &Concord.delete/1) end)
+    Enum.each(keys, &Concord.put(&1, %{key: &1}))
+
+    assert {:ok, %{entries: rows, next_cursor: nil}} =
+             ConcordBackend.list_prefix_span(prefix <> "2:", prefix <> "3:", 4)
+
+    assert Enum.map(rows, & &1.key) == Enum.slice(keys, 2, 4)
+
+    assert {:ok, %{entries: first, next_cursor: cursor}} =
+             ConcordBackend.list_prefix_span(prefix <> "2:", prefix <> "3:", 3)
+
+    assert first == Enum.take(rows, 3)
+    assert cursor == List.last(first).key
+  end
+
   test "lists a prefix in bounded non-overlapping pages" do
     suffix = System.unique_integer([:positive, :monotonic])
     prefix = "test:concord-page:#{suffix}:"

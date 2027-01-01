@@ -14,7 +14,25 @@ defmodule ExStorageService.Cluster.DataReadiness do
   @spec check(Context.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def check(%Context{} = context, opts \\ []) do
     with {:ok, required} <- required_quorum(context.config, opts),
-         :ok <- local_storage_ready(context, opts),
+         do: check_storage(context, required, opts)
+  end
+
+  # Only reuse a fully armed pair from this health request. A survivor needs a
+  # fresh routing decision before a single local store can count as ready.
+  @doc false
+  def check_with_probe(
+        %Context{config: %{mode: :mirror}} = context,
+        {:ok, %{state: :mirrored, armed: true, peer_armed: true} = status},
+        opts
+      ) do
+    with {:ok, required} <- Readiness.mirror_write_quorum(status),
+         do: check_storage(context, required, opts)
+  end
+
+  def check_with_probe(context, _probe, opts), do: check(context, opts)
+
+  defp check_storage(context, required, opts) do
+    with :ok <- local_storage_ready(context, opts),
          {:ok, members} <- membership(opts).members(context.config, metadata_opts(opts)) do
       eligible =
         Enum.filter(members, fn %{node: node} ->

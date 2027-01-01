@@ -66,12 +66,26 @@ defmodule ExStorageService.Metadata.Backend.Concord do
   def list_page(prefix, cursor, limit, opts \\ [])
       when is_binary(prefix) and (is_binary(cursor) or is_nil(cursor)) and is_integer(limit) and
              limit > 0 do
-    list_opts =
-      opts
-      |> Keyword.take([:consistency, :timeout, :engine, :revision])
-      |> Keyword.put(:limit, limit)
-      |> page_selector(prefix, cursor)
+    opts |> list_options(limit) |> page_selector(prefix, cursor) |> read_page()
+  end
 
+  @impl true
+  def list_prefix_span(first, last, limit, opts \\ [])
+      when is_binary(first) and is_binary(last) and first <= last and is_integer(limit) and
+             limit > 0 do
+    opts
+    |> list_options(limit)
+    |> Keyword.put(:range, {first, Selector.prefix_end(last)})
+    |> read_page()
+  end
+
+  defp list_options(opts, limit) do
+    opts
+    |> Keyword.take([:consistency, :timeout, :engine, :revision])
+    |> Keyword.put(:limit, limit)
+  end
+
+  defp read_page(list_opts) do
     with {:ok, records, page} <- Concord.KV.list(list_opts) do
       entries =
         Enum.map(records, fn record ->

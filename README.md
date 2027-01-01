@@ -485,7 +485,7 @@ policy on a gateway bucket, returns `:filesystem_namespace_gateway_unsupported`.
 | `ESS_WRITE_QUORUM` | `1` standalone, `2` mirror/cluster | Required durable writes; must satisfy `1 <= W <= RF` |
 | `ESS_ALLOW_DEGRADED_WRITES` | `false` | Enabled and required in mirror mode. Explicitly permit a cluster commit with at least one durable replica; records degraded durability and mandatory repair |
 | `ESS_REPLICA_CONCURRENCY` | `4` | Instance-wide maximum number of concurrent remote blob transfers |
-| `ESS_REPAIR_CONCURRENCY` | `2` | Concurrency bound shared by durable repair, scrub, and cleanup jobs |
+| `ESS_REPAIR_CONCURRENCY` | `2` | Concurrency bound shared by durable repair, scrub, and cleanup jobs. Mirror rejoin also caps its own workers at the lesser of this value and 4. |
 | `ESS_REPAIR_ENABLED` | `true` on mirror and cluster data nodes | Enable deterministic repair/rebalance/drain cleanup planning and handlers |
 | `ESS_SCRUB_ENABLED` | `true` on mirror and cluster data nodes | Enable rate-limited checksum scrub planning and handlers |
 | `ESS_ORPHAN_GRACE_SECONDS` | `86400` | Minimum grace period before later GC may consider unreferenced pre-commit blobs |
@@ -612,13 +612,33 @@ journal and retained object bytes. The legacy CAS collectors and packer are
 disabled in mirror mode. The VSR bundle restore workflow supports standalone
 and three-voter restores.
 
-**Upgrading a mirror to Concord 3.4.0.** Stop writes, take a consistent offline
+**Upgrading a mirror to Concord 3.4.1.** Stop writes, take a consistent offline
 backup of both hosts' metadata and blob roots, and upgrade both peers together.
 Mirror can read existing WAL v1 frames and writes new frames as v2 even with
 checkpointing disabled. Keep the original identities, command version 1 and
 bootstrap off on restart. Preserve each pair’s checkpoint setting during the
 upgrade. First verify rejoin and signed object reads on both peers. Never turn
 off checkpointing on a pair that already has a ready anchor.
+
+**Recovery checks.** After metadata catch-up, a returning mirror must verify
+the live CAS on both peers before it can take over. Peers negotiate inventory
+support over the signed private health endpoint. Each batch covers up to
+32 loose objects of at most 64 KiB each. Both peers verify sizes and complete
+SHA-256 hashes. A mismatch triggers per-object verification and repair.
+Larger objects and peers without the capability use individual checks.
+Authentication, generation and response correlation failures block rejoin.
+Keep the internal listener private.
+The `[:ex_storage_service, :cluster, :mirror_inventory, :stop]` event reports
+the native duration of a page of checks and repairs, its object count,
+the worker limit, the negotiated protocol and the outcome.
+
+When Mirror rejects an S3 request at metadata admission, the 503 includes
+`x-ess-mirror-reason`. The bounded labels are `metadata_timeout`,
+`metadata_unavailable`, `mirror_unarmed`, `mirror_recovering` and
+`mirror_not_ready`. Inspect both `checks.metadata` and `checks.data` on
+`/health/ready`. Correlate failures with routing queue, local and peer
+durations, checkpoint times, listener admission counters and cgroup memory
+events. A 503 alone does not establish WAL pressure or a multipart failure.
 
 **Mirror rejoin on Linux.** Verifying local blobs can fill the cgroup v2 file
 cache while the peer needs to answer signed blob HEAD requests.
@@ -654,14 +674,15 @@ checkpoint and committed WAL on restart. Inspect `checkpoint.catalog.bytes`
 and `live_bytes` since directory listings omit it. Keep both recovery roots.
 
 Concord retains a 1,024-revision window and schedules dirty checkpoints at
-4,096 operations, 16 MiB of WAL or 60 seconds. The active WAL, journal and
+4,096 operations, 16 MiB of WAL or a periodic interval of 15 minutes with
+`disk` and 60 seconds with other backends. The active WAL, journal and
 history each have a 32 MiB budget. Each snapshot can be up to 512 MiB.
 Allow space for retained generations, staging, recovery and the live metadata,
 including operation receipts and jobs. These limits do not cap process memory.
 The 28,584-object migration at 768 MiB per peer remains blocked. A Concord 3.3.1
 test exceeded that budget with current metadata alone, even without history or
 a WAL. See [Concord #132](https://github.com/gsmlg-dev/concord/issues/132), the
-[Concord upgrade guide](https://github.com/gsmlg-dev/concord/blob/v3.4.0/docs/mirror-checkpoint.md)
+[Concord upgrade guide](https://github.com/gsmlg-dev/concord/blob/v3.4.1/docs/mirror-checkpoint.md)
 and [ESS #37](https://github.com/gsmlg-opt/ex_storage_service/issues/37).
 
 During a network partition, direct clients to one side until both journals
@@ -909,8 +930,8 @@ with existing metadata, retain a complete backup of the old metadata state and p
 explicit export/restore boundary; starting the new binary creates or recovers
 only the VSR state under `ESS_METADATA_ROOT`.
 
-The core requires Concord `~> 3.4`. The lockfile selects matching Concord,
-Viewstamped Replication and ExTurso 3.4.0 packages. File-backed VSR now replays
+The core requires Concord `~> 3.4.1`. The lockfile selects matching Concord,
+Viewstamped Replication and ExTurso 3.4.1 packages. File-backed VSR now replays
 the WAL one frame at a time during recovery, preserving its existing WAL and
 checkpoint formats. The packages retain the 3.1.2 fixes for
 committed-prefix transition validation, primary-discovery read deadlines, native

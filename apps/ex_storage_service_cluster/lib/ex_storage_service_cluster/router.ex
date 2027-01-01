@@ -37,6 +37,14 @@ defmodule ExStorageServiceCluster.Router do
       else: Plug.Conn.send_resp(conn, 404, "not found")
   end
 
+  post "/internal/v1/mirror/inventory/:sha256" do
+    opts = router_options(conn)
+
+    if opts[:allow_inventory],
+      do: BlobHandler.inventory(conn, sha256, opts),
+      else: Plug.Conn.send_resp(conn, 404, "not found")
+  end
+
   head "/internal/v1/blobs/:sha256" do
     BlobHandler.head(conn, sha256, router_options(conn))
   end

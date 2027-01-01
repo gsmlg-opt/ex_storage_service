@@ -454,11 +454,11 @@ def check_distribution_split(pair, a, b, bucket):
                writer_wal_before=writer_head, writer_wal_after=writer_after)
 
 
-def check_stale_start(pair, stale_client, bucket):
+def check_stale_start(pair, stale_client, bucket, key="replace"):
     pair.wait("stale a listener", lambda: pair.http_status("a", "/health") == 200)
     require(pair.http_status("a", "/health/ready") == 503, "stale a entered readiness on its own")
     operations = [
-        lambda: get(stale_client, bucket, "replace"),
+        lambda: get(stale_client, bucket, key),
         lambda: put(stale_client, bucket, "stale-write", b"stale write must stay uncommitted"),
     ]
     for operation in operations:

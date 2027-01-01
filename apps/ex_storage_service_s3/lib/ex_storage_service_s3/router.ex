@@ -14,6 +14,8 @@ defmodule ExStorageServiceS3.Router do
   use Plug.Router
   use Plug.ErrorHandler
 
+  alias ExStorageService.Cluster.Readiness
+
   alias ExStorageServiceS3.Handlers.{
     Bucket,
     Cors,
@@ -89,18 +91,25 @@ defmodule ExStorageServiceS3.Router do
        do: conn
 
   defp mirror_readiness(conn, _opts) do
-    if Application.get_env(:concord, :mirror) &&
-         not ExStorageService.Cluster.Readiness.ready?() do
-      conn
-      |> ExStorageServiceS3.Handlers.Shared.error_response(
-        "ServiceUnavailable",
-        "Mirror is recovering.",
-        conn.request_path,
-        conn.assigns.request_id
-      )
-      |> halt()
-    else
-      conn
+    case Application.get_env(:concord, :mirror) && Readiness.probe() do
+      {:error, reason} ->
+        label = Readiness.rejection_reason(reason)
+
+        conn
+        |> put_resp_header("x-ess-mirror-reason", Atom.to_string(label))
+        |> ExStorageServiceS3.Handlers.Shared.error_response(
+          "ServiceUnavailable",
+          "Mirror is not ready.",
+          conn.request_path,
+          conn.assigns.request_id
+        )
+        |> halt()
+
+      {:ok, _status} ->
+        conn
+
+      disabled when disabled in [nil, false] ->
+        conn
     end
   end
 

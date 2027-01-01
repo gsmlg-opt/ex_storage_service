@@ -299,6 +299,19 @@ defmodule ExStorageService.BlobStore.LocalCAS do
   end
 
   @doc """
+  Verifies the declared length and SHA-256 against one resolved source.
+  A mismatched length is rejected before reading any file bytes.
+  """
+  @spec verify_sized(String.t(), non_neg_integer(), keyword()) :: :ok | {:error, term()}
+  def verify_sized(hash, size, opts) do
+    case open(hash, nil, opts) do
+      {:ok, {:file, _, _, ^size} = source} -> verify_source(source, hash, opts)
+      {:ok, _} -> {:error, :size_mismatch}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
   Ensures a hash is ready in the global CAS.
 
   Existing loose or packed blobs are returned unchanged. With `:bucket`,

@@ -100,6 +100,25 @@ defmodule ExStorageServiceCluster.Transport.HTTPTest do
   end
 
   test "replica acknowledgement does not buffer an arbitrary response document" do
+    hash = sha256("x")
+
+    assert {:ok,
+            %ReplicaAck{
+              node_id: "peer",
+              hash: ^hash,
+              fencing_or_request_id: "current-put-request-id"
+            }} = put_with_ack(:echo)
+  end
+
+  test "PUT rejects a replica acknowledgement without a request ID" do
+    assert {:error, :invalid_replica_ack} = put_with_ack(nil)
+  end
+
+  test "PUT rejects a replica acknowledgement from a previous attempt" do
+    assert {:error, :invalid_replica_ack} = put_with_ack("previous-put-request-id")
+  end
+
+  defp put_with_ack(response_id) do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, {_, port}} = :inet.sockname(listener)
     hash = sha256("x")
@@ -121,6 +140,13 @@ defmodule ExStorageServiceCluster.Transport.HTTPTest do
         request = read_head.(read_head, "")
         [_, request_id] = Regex.run(~r/x-ess-request-id: ([^\r]+)\r/i, request)
 
+        id_headers =
+          case response_id do
+            :echo -> [{"x-ess-request-id", request_id}]
+            nil -> []
+            id -> [{"x-ess-request-id", id}]
+          end
+
         headers = [
           {"content-length", "1073741824"},
           {"connection", "close"},
@@ -128,8 +154,8 @@ defmodule ExStorageServiceCluster.Transport.HTTPTest do
           {"x-ess-node-generation", "1"},
           {"x-ess-blob-sha256", hash},
           {"x-ess-blob-size", "1"},
-          {"x-ess-verified-at", "1"},
-          {"x-ess-request-id", request_id}
+          {"x-ess-verified-at", "1"}
+          | id_headers
         ]
 
         :ok =
@@ -149,14 +175,59 @@ defmodule ExStorageServiceCluster.Transport.HTTPTest do
 
     {:ok, config} = InstanceConfig.new(internal_secret: @secret)
 
-    assert {:ok, %ReplicaAck{node_id: "peer", hash: ^hash}} =
-             HTTP.put_blob(
-               Context.new(config),
-               "http://127.0.0.1:#{port}",
-               Source.stream(["x"], 1),
-               descriptor(hash, 1),
-               secret: @secret
-             )
+    HTTP.put_blob(
+      Context.new(config),
+      "http://127.0.0.1:#{port}",
+      Source.stream(["x"], 1),
+      descriptor(hash, 1),
+      secret: @secret,
+      request_id: "current-put-request-id"
+    )
+  end
+
+  @tag :tmp_dir
+  test "authenticated inventory binds the peer and verifies all stored bytes", %{tmp_dir: root} do
+    %{context: context, url: url, router_opts: opts} =
+      start_transport(root, allow_inventory: true)
+
+    peer = %{internal_endpoint: url, node_id: "data-target", generation: 11}
+
+    files =
+      for body <- ["first", "second"] do
+        {:ok, staged} = LocalCAS.stage(body, opts[:blob_store_opts])
+        {:ok, _} = LocalCAS.commit(staged, opts[:blob_store_opts])
+        descriptor(staged.hash, staged.size)
+      end
+
+    assert {:ok, :batch} = HTTP.inventory_protocol(context, peer, [])
+    assert :ok = HTTP.verify_inventory(context, peer, files, [])
+
+    assert {:error, :unauthorized} =
+             HTTP.verify_inventory(context, peer, files, secret: @secret <> "-wrong")
+
+    assert {:error, _} = HTTP.verify_inventory(context, %{peer | generation: 12}, files, [])
+    last = List.last(files)
+    path = LocalCAS.blob_path(last.hash, opts[:blob_store_opts])
+    File.write!(path, "broken")
+    assert {:error, :inventory_mismatch} = HTTP.verify_inventory(context, peer, files, [])
+    File.rm!(path)
+    assert {:error, :inventory_mismatch} = HTTP.verify_inventory(context, peer, files, [])
+  end
+
+  @tag :tmp_dir
+  test "an older listener requires authenticated individual verification", %{tmp_dir: root} do
+    %{context: context, url: url, router_opts: opts} = start_transport(root)
+    File.mkdir_p!(opts[:blob_store_opts][:root])
+    peer = %{internal_endpoint: url, node_id: "data-target", generation: 11}
+    assert {:ok, :individual} = HTTP.inventory_protocol(context, peer, [])
+
+    assert {:error, :unauthorized} =
+             HTTP.inventory_protocol(context, peer, secret: @secret <> "-wrong")
+
+    assert {:error, _} = HTTP.inventory_protocol(context, %{peer | node_id: "unexpected"}, [])
+
+    assert {:error, :not_found} =
+             HTTP.verify_inventory(context, peer, [descriptor(sha256("a"), 1)], [])
   end
 
   @tag :tmp_dir

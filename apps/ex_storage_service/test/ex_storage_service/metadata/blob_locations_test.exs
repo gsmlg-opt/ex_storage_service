@@ -108,6 +108,52 @@ defmodule ExStorageService.Metadata.BlobLocationsTest do
     defp engine(opts), do: Keyword.fetch!(opts, :engine)
   end
 
+  defmodule SpanBackend do
+    def list_prefix_span(first, last, limit, opts) do
+      send(self(), {:span, first, last, limit, opts[:consistency], opts[:timeout]})
+      Keyword.fetch!(opts, :engine)
+    end
+  end
+
+  test "one bounded strong read groups only requested locations, retaining revisions and gaps" do
+    [a, b, c, d] = Enum.map(1..4, &String.pad_leading(Integer.to_string(&1), 64, "0"))
+
+    rows =
+      for {hash, node, rev} <- [{a, "z", 1}, {a, "b", 8}, {b, "x", 3}, {d, "a", 4}] do
+        %{key: Keys.blob_location(hash, node), value: location(hash, node), mod_revision: rev}
+      end
+
+    page = {:ok, %{entries: rows, next_cursor: nil}}
+    opts = [backend: SpanBackend, engine: page, timeout: 510]
+    assert {:ok, grouped} = BlobLocations.prefetch([d, c, a], opts)
+    assert Enum.sort(Map.keys(grouped)) == [a, c, d]
+    assert Enum.map(grouped[a], &{&1.location.node_id, &1.mod_revision}) == [{"b", 8}, {"z", 1}]
+    assert grouped[c] == []
+    assert [%{location: %{node_id: "a"}, mod_revision: 4}] = grouped[d]
+    assert_received {:span, first, last, 100, :strong, 510}
+    assert first == Keys.blob_location_prefix(a)
+    assert last == Keys.blob_location_prefix(d)
+    refute_received {:span, _, _, _, _, _}
+  end
+
+  test "prefetch never turns partial pages, invalid evidence or backend errors into missing replicas" do
+    a = String.duplicate("a", 64)
+    b = "aa" <> String.duplicate("b", 62)
+    key = Keys.blob_location(a, "a")
+    row = %{key: key, value: location(b, "a"), mod_revision: 3}
+    read = fn result -> BlobLocations.prefetch([a, b], backend: SpanBackend, engine: result) end
+
+    assert {:error, :invalid_blob_location} = read.({:ok, %{entries: [row], next_cursor: nil}})
+    assert {:error, :timeout} = read.({:error, :timeout})
+    assert {:ok, empty} = read.({:ok, %{entries: [row], next_cursor: key}})
+    assert empty == %{}
+    assert {:ok, ^empty} = BlobLocations.prefetch([a, b], backend: PageBackend)
+    assert {:ok, ^empty} = BlobLocations.prefetch([a, "aa"], backend: SpanBackend)
+
+    assert {:ok, ^empty} =
+             BlobLocations.prefetch([a, String.duplicate("c", 64)], backend: SpanBackend)
+  end
+
   defmodule PageBackend do
     def list_page(prefix, cursor, limit, opts) do
       send(self(), {:page, prefix, cursor, limit, Keyword.take(opts, [:consistency, :timeout])})
