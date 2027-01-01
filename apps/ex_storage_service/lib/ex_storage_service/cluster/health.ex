@@ -25,15 +25,16 @@ defmodule ExStorageService.Cluster.Health do
 
   @spec readiness(keyword()) :: {:ok, map()} | {:error, map()}
   def readiness(opts \\ []) do
-    metadata =
+    probe =
       opts
       |> Keyword.get(:metadata_checker, &Readiness.probe/1)
       |> safe_check(opts)
-      |> metadata_component()
+
+    metadata = metadata_component(probe)
 
     data =
       opts
-      |> Keyword.get(:data_checker, &default_data_readiness/1)
+      |> Keyword.get(:data_checker, &default_data_readiness(&1, probe))
       |> safe_check(opts)
       |> component()
 
@@ -50,19 +51,19 @@ defmodule ExStorageService.Cluster.Health do
       else: {:error, :application_supervisor_not_running}
   end
 
-  defp default_data_readiness(opts) do
+  defp default_data_readiness(opts, probe) do
     with {:ok, context} <- context(opts) do
       case context.config.node_role do
         :metadata ->
           {:ok, %{role: :metadata, required: false}}
 
         :data ->
-          data_node_readiness(context, opts)
+          data_node_readiness(context, opts, probe)
       end
     end
   end
 
-  defp data_node_readiness(%Context{config: %{mode: mode}} = context, opts)
+  defp data_node_readiness(%Context{config: %{mode: mode}} = context, opts, probe)
        when mode in [:cluster, :mirror] do
     provider =
       Keyword.get(
@@ -71,10 +72,15 @@ defmodule ExStorageService.Cluster.Health do
         Application.get_env(:ex_storage_service, :data_health_provider, DataReadiness)
       )
 
-    invoke_provider(provider, context, opts)
+    if mode == :mirror and provider == DataReadiness and
+         not Keyword.has_key?(opts, :metadata_checker) do
+      DataReadiness.check_with_probe(context, probe, opts)
+    else
+      invoke_provider(provider, context, opts)
+    end
   end
 
-  defp data_node_readiness(%Context{} = context, _opts) do
+  defp data_node_readiness(%Context{} = context, _opts, _probe) do
     engine = Names.process(context.instance, :engine, Engine)
 
     with true <- process_alive?(engine),

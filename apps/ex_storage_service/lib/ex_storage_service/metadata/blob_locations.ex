@@ -37,6 +37,66 @@ defmodule ExStorageService.Metadata.BlobLocations do
     end
   end
 
+  @doc """
+  Prefetches a bounded span for a single repair shard. Only complete results
+  are returned. An absent map key requires the ordinary per-hash read, while
+  an empty list is positive evidence that no location was found.
+  """
+  @spec prefetch([binary()], keyword()) ::
+          {:ok, %{binary() => [location_record()]}} | {:error, term()}
+  def prefetch(hashes, opts) do
+    backend = backend(opts)
+
+    with [<<shard::binary-size(2), _::binary>> | _] <- hashes,
+         true <-
+           Code.ensure_loaded?(backend) and function_exported?(backend, :list_prefix_span, 4),
+         true <-
+           Enum.all?(
+             hashes,
+             &(String.starts_with?(&1, shard) and Regex.match?(~r/\A[0-9a-f]{64}\z/, &1))
+           ) do
+      prefixes = Map.new(hashes, &{Keys.blob_location_prefix(&1), &1})
+      {first, last} = Enum.min_max(Map.keys(prefixes))
+
+      case backend.list_prefix_span(first, last, @page_size, read_opts(opts)) do
+        {:ok, %{entries: entries, next_cursor: nil}} ->
+          group_locations(entries, prefixes, byte_size(first), Map.new(hashes, &{&1, []}))
+
+        {:ok, %{next_cursor: next}} when is_binary(next) ->
+          {:ok, %{}}
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      _ -> {:ok, %{}}
+    end
+  end
+
+  # Group by the requested key prefix, never by an unverified value. There
+  # may be unrelated locations between descriptors in a live catalog.
+  defp group_locations(entries, prefixes, size, initial) do
+    Enum.reduce_while(entries, {:ok, initial}, fn entry, {:ok, groups} ->
+      with <<prefix::binary-size(size), _::binary>> <- entry.key,
+           {:ok, hash} <- Map.fetch(prefixes, prefix) do
+        case add_location(hash, entry.key, entry, Map.fetch!(groups, hash)) do
+          {:cont, {:ok, records}} -> {:cont, {:ok, Map.put(groups, hash, records)}}
+          {:halt, error} -> {:halt, error}
+        end
+      else
+        _ -> {:cont, {:ok, groups}}
+      end
+    end)
+    |> case do
+      {:ok, groups} ->
+        {:ok,
+         Map.new(groups, fn {hash, rows} -> {hash, Enum.sort_by(rows, & &1.location.node_id)} end)}
+
+      error ->
+        error
+    end
+  end
+
   # Concord's indexed pages already carry the revision for each location.
   # A prefix scan here would filter the entire store once per blob in repair.
   defp list_pages(backend, hash, opts, cursor, records) do

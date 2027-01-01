@@ -1,7 +1,7 @@
 defmodule ExStorageService.Cluster.DataReadinessTest do
   use ExUnit.Case, async: true
 
-  alias ExStorageService.Cluster.{DataReadiness, Node}
+  alias ExStorageService.Cluster.{DataReadiness, Health, Node}
   alias ExStorageService.{Context, InstanceConfig}
 
   defmodule MembershipStub do
@@ -16,6 +16,96 @@ defmodule ExStorageService.Cluster.DataReadinessTest do
 
   defmodule SurvivorBackend do
     def status(_opts), do: {:ok, %{state: :degraded, leader: node(), armed: true}}
+  end
+
+  defmodule Routes do
+    def status(opts) do
+      send(self(), {:route, opts})
+      [result | rest] = Process.get(__MODULE__)
+      Process.put(__MODULE__, rest)
+      result
+    end
+  end
+
+  @paired {:ok, %{state: :mirrored, leader: :primary, armed: true, peer_armed: true}}
+
+  test "one fresh mirrored route per health call still checks both physical stores" do
+    opts = mirror_options()
+    Process.put(Routes, [@paired, @paired, @paired, @paired])
+    assert {:ok, _} = Health.readiness(opts)
+    assert_received {:route, [timeout: 1_000]}
+    refute_received {:route, _}
+
+    for bad <- [
+          Keyword.put(opts, :transport_opts, healthy_nodes: []),
+          put_in(opts, [:context, Access.key(:config), Access.key(:node_generation)], 2),
+          Keyword.put(opts, :local_storage_checker, fn _ ->
+            {:error, :storage_engine_not_running}
+          end)
+        ] do
+      assert {:error, %{checks: %{metadata: %{ready: true}, data: %{ready: false}}}} =
+               Health.readiness(bad)
+
+      assert_received {:route, [timeout: 1_000]}
+      refute_received {:route, _}
+    end
+  end
+
+  test "survivors and legacy routes need a fresh data probe and failures remain independent" do
+    opts = mirror_options()
+    fenced = {:ok, %{state: :mirrored, leader: :primary, armed: true, peer_armed: false}}
+
+    for status <- [
+          %{state: :degraded, leader: node(), armed: true},
+          %{state: :recovering, leader: node(), armed: true},
+          %{state: :mirrored, leader: :primary}
+        ] do
+      Process.put(Routes, [{:ok, status}, fenced])
+
+      assert {:error, %{checks: %{metadata: %{ready: true}, data: %{reason: "mirror_not_ready"}}}} =
+               Health.readiness(opts)
+    end
+
+    Process.put(Routes, [{:error, :timeout}, @paired, fenced, @paired])
+
+    for reason <- ["timeout", "mirror_not_ready"] do
+      assert {:error, %{checks: %{metadata: %{reason: ^reason}, data: %{ready: true}}}} =
+               Health.readiness(opts)
+    end
+
+    assert Process.get(Routes) == []
+  end
+
+  test "custom metadata cannot provide the data route and custom providers still run" do
+    opts = mirror_options()
+    Process.put(Routes, [{:error, :timeout}, @paired, @paired])
+
+    assert {:error, %{checks: %{metadata: %{ready: true}, data: %{reason: "timeout"}}}} =
+             Health.readiness(Keyword.put(opts, :metadata_checker, fn _ -> @paired end))
+
+    provider = fn _, _ -> {:error, :provider_failure} end
+
+    assert {:error, %{checks: %{metadata: %{ready: true}, data: %{reason: "provider_failure"}}}} =
+             Health.readiness(Keyword.put(opts, :data_health_provider, provider))
+
+    assert {:error, %{checks: %{metadata: %{ready: true}, data: %{reason: "custom_failure"}}}} =
+             Health.readiness(
+               Keyword.put(opts, :data_checker, fn _ -> {:error, :custom_failure} end)
+             )
+  end
+
+  defp mirror_options do
+    ctx = context()
+
+    [
+      context: %{ctx | config: %{ctx.config | mode: :mirror}},
+      backend: Routes,
+      membership: MembershipStub,
+      transport: TransportStub,
+      local_storage_checker: fn _ -> :ok end,
+      transport_opts: [healthy_nodes: ["node-b"]],
+      membership_opts: [members: [member("node-a"), member("node-b")]]
+    ]
   end
 
   test "only the eligible local disk counts on a surviving mirror node" do

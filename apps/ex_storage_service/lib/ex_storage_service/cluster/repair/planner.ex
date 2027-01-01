@@ -236,10 +236,41 @@ defmodule ExStorageService.Cluster.Repair.Planner do
     end
   end
 
+  # Leave room for old generations and unrelated locations within a 100-row
+  # span. Handlers still revalidate the live evidence before acting.
+  @location_batch_size 40
+
   defp plan_records(records, members, context, opts) do
-    Enum.reduce_while(records, {:ok, empty_cycle()}, fn record, {:ok, stats} ->
-      with {:ok, locations} <-
-             locations(opts).list(record.descriptor.hash, metadata_opts(opts)),
+    records
+    |> Enum.chunk_every(@location_batch_size)
+    |> Enum.reduce_while({:ok, empty_cycle()}, fn batch, {:ok, stats} ->
+      with {:ok, prefetched} <- prefetch_locations(batch, context, opts),
+           {:ok, stats} <- plan_batch(batch, members, context, opts, stats, prefetched) do
+        {:cont, {:ok, stats}}
+      else
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp prefetch_locations(batch, context, opts) do
+    if context.config.mode == :mirror and locations(opts) == BlobLocations do
+      BlobLocations.prefetch(Enum.map(batch, & &1.descriptor.hash), metadata_opts(opts))
+    else
+      {:ok, %{}}
+    end
+  end
+
+  defp fetch_locations(hash, prefetched, opts) do
+    case Map.fetch(prefetched, hash) do
+      {:ok, records} -> {:ok, records}
+      :error -> locations(opts).list(hash, metadata_opts(opts))
+    end
+  end
+
+  defp plan_batch(records, members, context, opts, stats, prefetched) do
+    Enum.reduce_while(records, {:ok, stats}, fn record, {:ok, stats} ->
+      with {:ok, locations} <- fetch_locations(record.descriptor.hash, prefetched, opts),
            {:ok, plan} <- plan_blob(record.descriptor, members, locations),
            events = events(record, plan, locations, context, opts),
            :ok <- enqueue(events, record, opts) do

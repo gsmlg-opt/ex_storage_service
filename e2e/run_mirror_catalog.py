@@ -45,6 +45,12 @@ def ready(pair, node):
         flags = {name: meta[name] for name in ("armed", "peer_armed") if type(meta.get(name)) is bool}
         if meta.get("state") in ("mirrored", "recovering", "degraded"):
             flags["state"] = meta["state"]
+        data = checks.get("data", {})
+        if data.get("ready") is False and data.get("reason") in (
+            "timeout", "cluster_not_ready", "mirror_not_ready", "insufficient_healthy_nodes",
+            "storage_engine_not_running", "invalid_storage_roots", "check_failed", "unavailable",
+        ):
+            flags["data_reason"] = data["reason"]
         return {name: checks.get(name, {}).get("ready") for name in ("metadata", "data")} | {
             "status": error.code,
             "metadata_timeout": meta.get("reason") == "timeout",

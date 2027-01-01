@@ -2,6 +2,7 @@
 
 from hashlib import md5, sha256
 from io import BytesIO
+import json
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -23,6 +24,30 @@ class MirrorCatalogTest(unittest.TestCase):
         self.assertEqual(result, {"get": True, "list": True,
                                   "ready": {"status": 503, "metadata": False,
                                             "metadata_timeout": True, "data": True}})
+
+    def test_failed_ready_reports_only_known_data_failure_reasons(self):
+        pair = Mock()
+        pair.endpoint.return_value = "http://127.0.0.1"
+        for ready, reason, expected in (
+            (False, "timeout", "timeout"),
+            (False, "insufficient_healthy_nodes", "insufficient_healthy_nodes"),
+            (False, "mirror_not_ready", "mirror_not_ready"),
+            (False, "private", None),
+            (False, {"detail": "private"}, None),
+            (True, "timeout", None),
+        ):
+            with self.subTest(ready=ready, reason=reason):
+                data = {"ready": ready, "reason": reason, "node": "private"}
+                checks = {"metadata": {"ready": not ready}, "data": data}
+                body = json.dumps({"checks": checks}).encode()
+                failed = HTTPError("http://127.0.0.1", 503, "", {}, BytesIO(body))
+                with patch.object(catalog.HTTP, "open", side_effect=failed):
+                    result = catalog.ready(pair, "a")
+                fields = {"status": 503, "metadata": not ready, "metadata_timeout": False,
+                          "data": ready}
+                if expected:
+                    fields["data_reason"] = expected
+                self.assertEqual(result, fields)
 
     def test_public_peer_flags_and_bounded_s3_reasons(self):
         body = (b'{"checks":{"metadata":{"ready":false,"reason":"mirror_not_ready",'
